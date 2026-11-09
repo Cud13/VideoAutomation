@@ -1,0 +1,37 @@
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyd
+.pytest_cache/
+.mypy_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# PyInstaller build
+build/
+dist/
+*.spec
+!VideoAutomation.spec
+
+# IDE
+.vscode/
+.idea/
+
+# macOS / Windows
+.DS_Store
+Thumbs.db
+
+# Temporary files
+temp/
+*.tmp
+
+# Generated outputs
+output/
+
+# Temporary test folders
+assets/batch_test/
+assets/exe_test/

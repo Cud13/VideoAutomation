@@ -1,0 +1,22 @@
+
+{
+    "color": [
+        "natural",
+        "warm_cinematic",
+        "cool_cinematic",
+        "vintage"
+    ],
+    "motion": [
+        "static",
+        "slow_zoom_in",
+        "slow_zoom_out",
+        "slow_pan"
+    ],
+    "overlay": [
+        "none",
+        "rain",
+        "snow",
+        "fog",
+        "sunlight"
+    ]
+}
