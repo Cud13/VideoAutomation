@@ -1,531 +1,273 @@
-
-import random
-import subprocess
-import os
-
+"""Render a short cycle per image, then mux the full video without re-encoding."""
+import argparse
+from dataclasses import dataclass
+from fractions import Fraction
+from math import ceil
 from pathlib import Path
+import re
+import shutil
+from tempfile import TemporaryDirectory
+import time
 
-from .ffmpeg_service import (
-    FFMPEG_PATH,
-    PROJECT_ROOT,
-    get_media_duration,
-    run_hidden,
-    is_nvenc_available
-)
-
-from .timeline import build_timeline
-from .preset_manager import generate_effect_presets
-
-from .effects.color import get_color_filter
-
-from .effects.motion import (
-    get_motion_filter,
-    OUTPUT_WIDTH,
-    OUTPUT_HEIGHT,
-    WORK_WIDTH,
-    WORK_HEIGHT,
-    DEFAULT_FPS
+from .audio import inspect_audio, prepare_audio
+from .ffmpeg_service import find_tools
+from .file_ops import publish, write_concat
+from .jobs import VideoJob
+from .processes import RenderProcess
+from .render_plan import (
+    FPS, GOP, HEIGHT, MAX_LAYERS, WIDTH, ZOOM_AMOUNT, choose_loop, plan_segments,
 )
 
 
-OVERLAY_DIR = PROJECT_ROOT / "assets" / "overlays"
-STICKER_DIR = PROJECT_ROOT / "assets" / "stickers"
+@dataclass(frozen=True)
+class Layer:
+    path: Path
+    frames: int
+    mode: str = "screen"
+    opacity: float = 1.0
 
-VISUALIZER_OPTIONS = (
-    "visualizer_equalizer",
-    "visualizer_waveform"
-)
-
-VIDEO_CRF = 23
-VIDEO_PRESET = "ultrafast"
-NVENC_PRESET = "p4"
-
-def render_effects_video(
-    audio_path: Path,
-    image_paths: list[Path],
-    output_path: Path,
-    visualizer_name: str | None = None,
-    seed: int | None = None
-) -> None:
-    """
-    Render video hoàn chỉnh với Color, Motion, Overlay
-    và Audio Visualizer.
-
-    - 8 đoạn hình ảnh.
-    - 4 preset độc lập cho 4 base clip.
-    - 4 đoạn sau dùng lại preset của 4 đoạn đầu.
-    - Audio giữ nguyên bằng stream copy.
-    """
-
-    # =========================
-    # KIỂM TRA ĐẦU VÀO
-    # =========================
-
-    if not FFMPEG_PATH.is_file():
-        raise FileNotFoundError(
-            f"Khong tim thay FFmpeg: {FFMPEG_PATH}"
-        )
-
-    if not audio_path.is_file():
-        raise FileNotFoundError(
-            f"Khong tim thay audio: {audio_path}"
-        )
-
-    if output_path.exists():
-        raise FileExistsError(
-            f"Video da ton tai, khong ghi de: {output_path}"
-        )
-
-    for image_path in image_paths:
-        if not image_path.is_file():
-            raise FileNotFoundError(
-                f"Khong tim thay anh: {image_path}"
-            )
-
-    # =========================
-    # TẠO TIMELINE VÀ PRESET
-    # =========================
-
-    audio_duration = get_media_duration(audio_path)
-
-    segments = build_timeline(
-        audio_duration,
-        image_paths
-    )
-
-    presets = generate_effect_presets(
-        count=4,
-        seed=seed
-    )
-
-    presets_by_base = {
-        preset.base_clip: preset
-        for preset in presets
-    }
-
-    if set(presets_by_base) != {1, 2, 3, 4}:
-        raise RuntimeError(
-            "Khong tao duoc 4 preset cho base clip."
-        )
-
-    # Chọn ngẫu nhiên một Audio Visualizer cho video.
-    rng = random.Random(seed)
-
-    if visualizer_name is None:
-        visualizer_name = rng.choice(VISUALIZER_OPTIONS)
-
-    if visualizer_name not in VISUALIZER_OPTIONS:
-        raise ValueError(
-            f"Visualizer khong hop le: {visualizer_name}"
-        )
-
-    visualizer_path = (
-        STICKER_DIR / f"{visualizer_name}.mp4"
-    )
-
-    if not visualizer_path.is_file():
-        raise FileNotFoundError(
-            f"Khong tim thay visualizer: {visualizer_path}"
-        )
-
-    # =========================
-    # TỰ ĐỘNG CHỌN VIDEO ENCODER
-    # =========================
-
-    nvenc_available = is_nvenc_available()
-
-    if nvenc_available:
-
-        encoder_name = "NVIDIA NVENC (h264_nvenc)"
-
-        encoder_options = [
-            "-c:v", "h264_nvenc",
-            "-preset", NVENC_PRESET,
-            "-rc", "vbr",
-            "-cq", str(VIDEO_CRF),
-            "-b:v", "0"
+    def filters(self, index, start):
+        offset = start % self.frames
+        return [
+            f"[{index}:v:0]trim=start_frame={offset},setpts=N/{FPS}/TB,format=gbrp[layer{index}]",
+            f"[base{index - 1}][layer{index}]blend=all_mode={self.mode}"
+            f":all_opacity={self.opacity}:shortest=1[base{index}]",
         ]
 
+
+@dataclass(frozen=True)
+class Result:
+    output: Path
+    duration: float
+    frames: int
+    timings: dict
+    warnings: tuple[str, ...]
+
+
+def encoder_args(encoder, crf, bitrate):
+    if bitrate and not re.fullmatch(r"[1-9][0-9]*(?:[kKmM])?", bitrate):
+        raise ValueError("Bitrate không hợp lệ. Ví dụ: 9500k.")
+    if not 0 <= crf <= 51:
+        raise ValueError("CRF/CQ cần nằm trong khoảng 0–51.")
+    if encoder == "h264_nvenc":
+        rate = ["-rc", "vbr", "-cq", str(crf), "-b:v", "0"]
+        if bitrate:
+            rate = ["-rc", "cbr", "-b:v", bitrate]
+        specific = ["-preset", "p5", "-forced-idr", "1", *rate]
+    elif encoder == "libx264":
+        rate = ["-crf", str(crf)]
+        if bitrate:
+            rate = ["-b:v", bitrate, "-minrate", bitrate, "-maxrate", bitrate,
+                    "-bufsize", bitrate, "-x264-params", "nal-hrd=cbr"]
+        specific = ["-preset", "medium", "-sc_threshold", "0", *rate]
     else:
+        raise ValueError(f"Encoder không hỗ trợ: {encoder}")
+    return ["-c:v", encoder, *specific, "-profile:v", "high", "-pix_fmt", "yuv420p",
+            "-r", str(FPS), "-g", str(GOP), "-keyint_min", str(GOP)]
 
-        encoder_name = "CPU (libx264)"
 
-        encoder_options = [
-            "-c:v", "libx264",
-            "-preset", VIDEO_PRESET,
-            "-crf", str(VIDEO_CRF)
-        ]
+def background_filter(motion, loop, layers):
+    fmt = "gbrp" if layers else "yuv420p"
+    scale = 2 if motion == "zoom_loop" else 1
+    w, h = WIDTH * scale, HEIGHT * scale
+    filters = [f"scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos",
+               f"crop={w}:{h}", "setsar=1"]
+    if motion == "zoom_loop":
+        zoom = f"1+{ZOOM_AMOUNT}*(1-cos(2*PI*on/{loop}))/2"
+        filters.append(f"zoompan=z='{zoom}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
+                       f":d=1:s={WIDTH}x{HEIGHT}:fps={FPS}")
+    filters.extend((f"fps={FPS}", f"format={fmt}"))
+    return ",".join(filters)
 
-    # =========================
-    # KHỞI TẠO FFmpeg COMMAND
-    # =========================
 
-    output_path.parent.mkdir(
-        parents=True,
-        exist_ok=True
+def clip_command(tools, image, motion, layers, count, loop, start, encode, destination):
+    command = [tools.ffmpeg, "-hide_banner", "-loglevel", "warning", "-nostdin",
+               "-progress", "pipe:1", "-nostats", "-loop", "1", "-framerate", str(FPS), "-i", image]
+    for layer in layers:
+        command.extend(("-stream_loop", "-1", "-i", layer.path))
+    graph = [f"[0:v]{background_filter(motion, loop, layers)}[base0]"]
+    for index, layer in enumerate(layers, 1):
+        graph.extend(layer.filters(index, start))
+    graph.append(f"[base{len(layers)}]format=yuv420p[vout]")
+    return [*command, "-filter_complex", ";".join(graph), "-map", "[vout]",
+            "-an", "-frames:v", str(count), *encode, destination]
+
+
+def verify(runner, tools, path, expected, audio_codec, frames, log):
+    data = runner.probe(
+        tools.ffprobe, path,
+        "stream=codec_type,codec_name,profile,width,height,r_frame_rate,pix_fmt,"
+        "duration,nb_read_packets:format=duration", log, count=True,
     )
+    fields = ["codec_name", "profile", "width", "height", "r_frame_rate", "pix_fmt", "nb_read_packets"]
+    streams = data.get("streams", [])
+    video = next((stream for stream in streams if stream.get("codec_type") == "video"), {})
+    audio = next((stream for stream in streams if stream.get("codec_type") == "audio"), {})
+    required = ("h264", "High", WIDTH, HEIGHT, f"{FPS}/1", "yuv420p", str(frames))
+    actual = tuple(video.get(key) for key in fields)
+    if actual != required:
+        raise ValueError(f"Thông số video không đạt: {dict(zip(fields, actual))}")
+    if audio.get("codec_name") != audio_codec:
+        raise ValueError(f"Codec audio đầu ra không khớp: {audio.get('codec_name')}")
+    duration = Fraction(data["format"]["duration"])
+    audio_duration = Fraction(audio["duration"])
+    video_duration = Fraction(video["duration"])
+    tolerance = Fraction(1, 2)
+    if any(abs(value - expected) > tolerance for value in (duration, audio_duration)):
+        raise ValueError(f"Thời lượng đầu ra lệch audio nguồn: {float(duration):.3f} s.")
+    # Matroska intermediates store timestamps to the nearest millisecond.
+    if abs(video_duration - Fraction(frames, FPS)) > Fraction(2, 1000):
+        raise ValueError(f"Mốc kết thúc hình lệch số khung: {float(video_duration):.3f} s.")
 
-    fps = DEFAULT_FPS
-    frame_duration = 1 / fps
 
-    # Tối đa 8 luồng cho filter graph.
-    # Ví dụ: VM có 4 CPU thì dùng 4,
-    # máy i5-14400F có 16 luồng thì bắt đầu với 8.
-    filter_threads = max(
-        2,
-        min(os.cpu_count() or 4, 8)
-    )
+def render_job(job: VideoJob, output: Path, tools, runner: RenderProcess, log: Path, *,
+               motion="static", layers=(), encoder="libx264", crf=18, bitrate="",
+               progress=None, loop_frames=None) -> Result:
+    job.validate()
+    if motion not in {"static", "zoom_loop"} or len(layers) > MAX_LAYERS:
+        raise ValueError("Cấu hình hiệu ứng không hợp lệ.")
+    encode = encoder_args(encoder, crf, bitrate)
+    warnings = []
+    timings = {}
+    report = progress or (lambda percent, label: None)
+    report(0, "Kiểm tra")
+    start = time.perf_counter()
+    infos = []
+    for path in [*job.audio, *job.images]:
+        runner.check()
+        if not path.is_file():
+            raise FileNotFoundError(f"Không tìm thấy file: {path}")
+    for path in job.audio:
+        infos.append(inspect_audio(runner, tools, path, log))
+    duration = sum(info.duration for info in infos)
+    total_frames = ceil(duration * FPS)
+    loop, seamless = choose_loop([layer.frames for layer in layers])
+    if loop_frames is not None:
+        if loop_frames <= 0 or loop_frames % GOP:
+            raise ValueError(f"Đoạn lặp phải là bội số của {GOP} khung.")
+        loop = loop_frames
+        seamless = all(loop % layer.frames == 0 for layer in layers)
+    if not seamless:
+        warnings.append("Chu kỳ hiệu ứng vượt giới hạn hoặc không chia hết. Điểm lặp có thể giật.")
+    segments = plan_segments(total_frames, len(job.images), loop)
 
-    command = [
-        str(FFMPEG_PATH),
-        "-hide_banner",
-        "-n",
-        "-filter_complex_threads", str(filter_threads)
-    ]
+    output.mkdir(parents=True, exist_ok=True)
+    for image in job.images:
+        dimensions = runner.probe(tools.ffprobe, image, "stream=width,height", log, "v:0")
+        size = dimensions["streams"][0]
+        ratio = size["width"] / size["height"]
+        if abs(ratio / (WIDTH / HEIGHT) - 1) > 0.02:
+            warnings.append(f"{image.name}: ảnh khác 16:9, cắt giữa để phủ khung.")
+    # Use the reference output video bitrate when CRF makes the final size unknown.
+    rate = 9_500_000
+    if bitrate:
+        multiplier = {"k": 1000, "m": 1_000_000}.get(bitrate[-1].lower(), 1)
+        rate = int(bitrate[:-1] if multiplier != 1 else bitrate) * multiplier
+    estimate = ceil(float(duration) * rate / 8) + sum(item.path.stat().st_size for item in infos)
+    free = shutil.disk_usage(output).free
+    if free < estimate * 1.1:
+        warnings.append(f"Dung lượng trống {free / 2**30:.2f} GB có thể không đủ (ước tính {estimate / 2**30:.2f} GB).")
+    with log.open("a", encoding="utf-8") as journal:
+        for warning in warnings:
+            print(warning, file=journal)
+            report(0, warning)
 
-    image_input_indices = []
-    overlay_input_indices = []
+    with TemporaryDirectory(prefix=".va-render-", dir=output) as directory:
+        work = Path(directory)
+        audio_input = prepare_audio(infos, work)
+        list_path = work / "video.ffconcat"
+        part = work / (job.name + ".mp4.part")
+        timings["Chuẩn bị"] = time.perf_counter() - start
+        report(3, "Render đoạn lặp")
+        start = time.perf_counter()
+        encoded_total = sum((loop if segment.repeat else 0) + segment.tail for segment in segments)
+        encoded_done = 0
+        clips = []
 
-    input_index = 0
+        for index, (image, segment) in enumerate(zip(job.images, segments), 1):
+            work_items = []
+            if segment.repeat:
+                work_items.append((work / f"loop_{index}.mkv", loop, segment.repeat, segment.start))
+            if segment.tail:
+                work_items.append((work / f"tail_{index}.mkv", segment.tail, 1,
+                                   segment.start + segment.repeat * loop))
+            for path, frames, repeat, phase in work_items:
+                def clip_progress(key, value):
+                    if key == "frame":
+                        report(3 + 85 * (encoded_done + min(frames, value)) / encoded_total,
+                               f"Render ảnh {index}/{len(job.images)}")
+                runner.run(clip_command(tools, image, motion, layers, frames, loop, phase, encode, path),
+                           log, f"Render {path.name}", clip_progress)
+                encoded_done += frames
+                clips.extend([(path, frames / FPS)] * repeat)
+        timings["Render đoạn"] = time.perf_counter() - start
 
-    # =========================
-    # THÊM 8 INPUT HÌNH ẢNH
-    # =========================
+        report(88, "Ghép và ghi MP4")
+        write_concat(list_path, clips)
+        start = time.perf_counter()
+        runner.run([
+            tools.ffmpeg, "-hide_banner", "-loglevel", "warning", "-nostdin",
+            "-progress", "pipe:1", "-nostats", "-f", "concat", "-safe", "0", "-i", list_path,
+            *audio_input, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "copy",
+            "-video_track_timescale", "90000", "-movflags", "+faststart", "-f", "mp4", part,
+        ], log, "Ghép và mux", lambda key, value: (
+            report(88 + 10 * min(1, max(0, value / (1_000_000 * float(duration)))), "Ghép và ghi MP4")
+            if key == "out_time_us" else None
+        ))
+        timings["Ghép MP4"] = time.perf_counter() - start
 
-    for segment in segments:
+        report(98, "Kiểm tra đầu ra")
+        start = time.perf_counter()
+        verify(runner, tools, part, duration, infos[0].codec, total_frames, log)
+        with runner.lock:
+            runner.check()
+            final = publish(part, output, job.name + ".mp4")
+        timings["Xác minh và chốt file"] = time.perf_counter() - start
+    report(100, "Hoàn tất")
+    return Result(final, float(duration), total_frames, timings, tuple(warnings))
 
-        input_duration = (
-            segment.duration + frame_duration * 2
+
+def main():
+    parser = argparse.ArgumentParser(description="Render một video từ audio và ảnh theo thứ tự.")
+    parser.add_argument("--audio", nargs="+", type=Path, required=True)
+    parser.add_argument("--image", nargs="+", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--ffmpeg-dir")
+    parser.add_argument("--motion", choices=("static", "zoom_loop", "random"), default="static")
+    parser.add_argument("--overlay", default="none", help="ID hiệu ứng trong manifest")
+    parser.add_argument("--sticker", default="none", help="ID sticker trong manifest")
+    parser.add_argument("--seed", type=int)
+    parser.add_argument("--encoder", choices=("libx264", "h264_nvenc"), default="libx264")
+    parser.add_argument("--crf", type=int, default=18)
+    parser.add_argument("--bitrate")
+    options = parser.parse_args()
+    options.output.mkdir(parents=True, exist_ok=True)
+    runner = RenderProcess()
+    try:
+        job = VideoJob(tuple(options.audio), tuple(options.image), options.overlay, options.sticker, options.motion)
+        tools = find_tools(options.ffmpeg_dir)
+        motion, layers = options.motion, ()
+        log = options.output / "videoautomation.log"
+        if options.overlay != "none" or options.sticker != "none" or options.motion == "random":
+            from .effect_library import load_library
+
+            library, warnings = load_library(tools)
+            motion, layers, choices = library.select(job, options.seed)
+            with log.open("a", encoding="utf-8") as journal:
+                journal.write("\n".join((*warnings, choices)) + "\n")
+        result = render_job(
+            job, options.output, tools, runner, log, motion=motion, layers=layers,
+            encoder=options.encoder, crf=options.crf, bitrate=options.bitrate,
+            progress=lambda value, stage: print(f"{value:5.1f}% {stage}"),
         )
-
-        command.extend([
-            "-loop", "1",
-            "-framerate", str(fps),
-            "-t", f"{input_duration:.9f}",
-            "-i", str(segment.image_path)
-        ])
-
-        image_input_indices.append(input_index)
-        input_index += 1
-
-    # =========================
-    # THÊM INPUT OVERLAY
-    # =========================
-
-    for segment in segments:
-
-        preset = presets_by_base[segment.base_clip]
-
-        if preset.overlay == "none":
-            overlay_input_indices.append(None)
-            continue
-
-        overlay_path = (
-            OVERLAY_DIR / f"{preset.overlay}.mp4"
-        )
-
-        if not overlay_path.is_file():
-            raise FileNotFoundError(
-                f"Khong tim thay overlay: {overlay_path}"
-            )
-
-        # Lặp overlay liên tục cho toàn bộ đoạn hình ảnh.
-        command.extend([
-            "-stream_loop", "-1",
-            "-i", str(overlay_path)
-        ])
-
-        overlay_input_indices.append(input_index)
-        input_index += 1
-
-    # =========================
-    # THÊM VISUALIZER VÀ AUDIO
-    # =========================
-
-    visualizer_input_index = input_index
-
-    command.extend([
-        "-stream_loop", "-1",
-        "-i", str(visualizer_path)
-    ])
-
-    input_index += 1
-
-    audio_input_index = input_index
-
-    command.extend([
-        "-i", str(audio_path)
-    ])
-
-    # =========================
-    # XÂY DỰNG FILTER GRAPH
-    # =========================
-
-    filter_parts = []
-
-    for index, segment in enumerate(segments):
-
-        preset = presets_by_base[segment.base_clip]
-
-        image_input = image_input_indices[index]
-
-        base_label = f"base{index}"
-        final_label = f"v{index}"
-
-        filters = []
-
-        # Lật ảnh nếu timeline yêu cầu mirror.
-        if segment.mirrored:
-            filters.append("hflip")
-
-        # =========================
-        # MOTION
-        # =========================
-
-        motion_filter = get_motion_filter(
-            preset.motion,
-            duration=segment.duration,
-            fps=fps
-        )
-
-        if motion_filter is None:
-
-            # Static: xử lý trực tiếp ở 1080p.
-            filters.extend([
-                (
-                    f"scale={OUTPUT_WIDTH}:{OUTPUT_HEIGHT}:"
-                    "force_original_aspect_ratio=increase:"
-                    "flags=lanczos"
-                ),
-                f"crop={OUTPUT_WIDTH}:{OUTPUT_HEIGHT}",
-                "setsar=1",
-                "format=yuv444p"
-            ])
-
-        else:
-
-            # Motion: xử lý ở độ phân giải 2x.
-            filters.extend([
-                (
-                    f"scale={WORK_WIDTH}:{WORK_HEIGHT}:"
-                    "force_original_aspect_ratio=increase:"
-                    "flags=lanczos"
-                ),
-                f"crop={WORK_WIDTH}:{WORK_HEIGHT}",
-                "setsar=1",
-                "format=yuv444p",
-
-                motion_filter,
-
-                (
-                    f"scale={OUTPUT_WIDTH}:{OUTPUT_HEIGHT}:"
-                    "flags=lanczos"
-                ),
-                "setsar=1",
-                "format=yuv444p"
-            ])
-
-        # =========================
-        # COLOR
-        # =========================
-
-        color_filter = get_color_filter(preset.color)
-
-        filters.append(color_filter)
-
-        # =========================
-        # CHUẨN HÓA ĐOẠN VIDEO
-        # =========================
-
-        filters.extend([
-            f"fps={fps}",
-            f"trim=duration={segment.duration:.9f}",
-            "setpts=PTS-STARTPTS",
-            "format=gbrp"
-        ])
-
-        filter_parts.append(
-            f"[{image_input}:v:0]"
-            + ",".join(filters)
-            + f"[{base_label}]"
-        )
-
-        # =========================
-        # OVERLAY
-        # =========================
-
-        overlay_input = overlay_input_indices[index]
-
-        if overlay_input is None:
-
-            filter_parts.append(
-                f"[{base_label}]null[{final_label}]"
-            )
-
-        else:
-
-            overlay_label = f"overlay{index}"
-
-            filter_parts.append(
-                f"[{overlay_input}:v:0]"
-                f"scale={OUTPUT_WIDTH}:{OUTPUT_HEIGHT}:flags=lanczos,"
-                f"fps={fps},"
-                f"trim=duration={segment.duration:.9f},"
-                "setpts=PTS-STARTPTS,"
-                f"format=gbrp[{overlay_label}]"
-            )
-
-            # Screen giúp loại bỏ nền đen của overlay.
-            filter_parts.append(
-                f"[{base_label}][{overlay_label}]"
-                "blend=all_mode=screen:shortest=1,"
-                f"trim=duration={segment.duration:.9f},"
-                "setpts=PTS-STARTPTS,"
-                f"format=gbrp[{final_label}]"
-            )
-
-    # =========================
-    # GHÉP 8 ĐOẠN HÌNH ẢNH
-    # =========================
-
-    concat_inputs = "".join(
-        f"[v{index}]"
-        for index in range(len(segments))
-    )
-
-    filter_parts.append(
-        f"{concat_inputs}"
-        f"concat=n={len(segments)}:v=1:a=0"
-        "[joined]"
-    )
-
-    # Bù một đoạn ngắn để tránh video kết thúc sớm
-    # do sai lệch thời lượng theo frame.
-    filter_parts.append(
-        "[joined]"
-        "tpad=stop_mode=clone:stop_duration=0.2"
-        "[mainvideo]"
-    )
-
-    # =========================
-    # AUDIO VISUALIZER
-    # =========================
-
-    visualizer_duration = audio_duration + 0.2
-
-    filter_parts.append(
-        f"[{visualizer_input_index}:v:0]"
-        f"scale={OUTPUT_WIDTH}:{OUTPUT_HEIGHT}:flags=lanczos,"
-        f"fps={fps},"
-        f"trim=duration={visualizer_duration:.9f},"
-        "setpts=PTS-STARTPTS,"
-        f"format=gbrp[visualizer]"
-    )
-
-    # Ghép Visualizer xuyên suốt toàn bộ video.
-    filter_parts.append(
-        "[mainvideo][visualizer]"
-        "blend=all_mode=screen:shortest=1,"
-        "format=yuv420p[vout]"
-    )
-
-    # =========================
-    # CẤU HÌNH VIDEO ĐẦU RA
-    # =========================
-
-    command.extend([
-        "-filter_complex",
-        ";".join(filter_parts),
-
-        "-map", "[vout]",
-        "-map", f"{audio_input_index}:a:0",
-
-        *encoder_options,
-
-        "-pix_fmt", "yuv420p",
-        "-r", str(fps),
-
-        # Giữ nguyên audio gốc.
-        "-c:a", "copy",
-
-        # Giới hạn đúng theo thời lượng audio.
-        "-t", f"{audio_duration:.9f}",
-
-        "-movflags", "+faststart",
-
-        str(output_path)
-    ])
-
-    # =========================
-    # HIỂN THỊ THÔNG TIN RENDER
-    # =========================
-
-    print("\n=== VIDEO AUTOMATION - EFFECT RENDER ===")
-
-    print(f"Audio: {audio_path.name}")
-    print(f"Duration: {audio_duration:.3f} seconds")
-    print(f"Images: {len(image_paths)}")
-    print(f"Segments: {len(segments)}")
-    print(f"Visualizer: {visualizer_name}")
-    print(f"Video encoder: {encoder_name}")
-    print(f"Filter threads: {filter_threads}")
-
-    print("\n--- 4 BASE CLIP PRESETS ---")
-
-    for preset in presets:
-        print(
-            f"Base {preset.base_clip}: "
-            f"Color={preset.color} | "
-            f"Motion={preset.motion} | "
-            f"Overlay={preset.overlay}"
-        )
-
-    print("\n--- TIMELINE ---")
-
-    for segment in segments:
-        print(
-            f"Segment {segment.position}: "
-            f"Base={segment.base_clip} | "
-            f"{segment.image_path.name} | "
-            f"{segment.start:.3f}-{segment.end:.3f}"
-        )
-
-    # =========================
-    # CHẠY FFmpeg
-    # =========================
-
-    print("\nDang render video...")
-
-    result = run_hidden(
-        command,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False
-    )
-
-    if result.returncode != 0:
-
-        # Xóa file render dở để có thể chạy lại.
-        if output_path.exists():
-            output_path.unlink()
-
-        raise RuntimeError(
-            "Effect render that bai:\n"
-            + result.stderr[-8000:]
-        )
-
-    if (
-        not output_path.is_file()
-        or output_path.stat().st_size == 0
-    ):
-        raise RuntimeError(
-            "Video khong duoc tao hoac file rong."
-        )
-
-    print("\nRENDER THANH CONG!")
-    print(f"Output: {output_path}")
-    print(
-        f"Size: {output_path.stat().st_size / 1024:.2f} KB"
-    )
+        print(result.output)
+    except KeyboardInterrupt:
+        runner.cancel()
+        return 130
+    except (OSError, ValueError, RuntimeError) as error:
+        parser.exit(1, f"{error}\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

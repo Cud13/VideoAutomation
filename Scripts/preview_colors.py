@@ -1,13 +1,11 @@
 
 import subprocess
-import sys
 
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
-from video_automation.ffmpeg_service import FFMPEG_PATH
+from video_automation.ffmpeg_service import find_tools
 from video_automation.effects.color import COLOR_FILTERS
 
 
@@ -32,7 +30,7 @@ def main():
         output_path = output_dir / f"{name}.jpg"
 
         command = [
-            str(FFMPEG_PATH),
+            str(find_tools().ffmpeg),
             "-hide_banner",
             "-loglevel", "error",
             "-y",

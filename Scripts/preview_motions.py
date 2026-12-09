@@ -1,14 +1,12 @@
 
 import subprocess
-import sys
 
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
-sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
-from video_automation.ffmpeg_service import FFMPEG_PATH
+from video_automation.ffmpeg_service import find_tools
 from video_automation.effects.motion import (
     get_motion_filter,
     DEFAULT_FPS,
@@ -108,7 +106,7 @@ def main():
             ]
 
         command = [
-            str(FFMPEG_PATH),
+            str(find_tools().ffmpeg),
             "-hide_banner",
             "-loglevel", "error",
             "-y",

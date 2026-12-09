@@ -1,921 +1,443 @@
-
+"""Windows desktop interface for the VideoAutomation queue."""
+from dataclasses import replace
+from pathlib import Path
 import sys
 
-from pathlib import Path
-
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QThreadPool, QUrl
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QApplication,
-    QMainWindow,
-    QWidget,
-    QLabel,
-    QPushButton,
-    QLineEdit,
-    QListWidget,
-    QListWidgetItem,
-    QComboBox,
-    QVBoxLayout,
-    QHBoxLayout,
-    QGroupBox,
-    QFileDialog,
-    QProgressBar,
-    QMessageBox
+    QApplication, QComboBox, QFileDialog, QFormLayout, QGridLayout, QGroupBox,
+    QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit,
+    QProgressBar, QPushButton, QSpinBox, QTableWidget, QTableWidgetItem,
+    QVBoxLayout, QWidget,
 )
 
-
-# =========================
-# IMPORT PROJECT MODULES
-# =========================
-
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-SRC_ROOT = PROJECT_ROOT / "src"
-
-if str(SRC_ROOT) not in sys.path:
-    sys.path.insert(0, str(SRC_ROOT))
-
-from video_automation.render_worker import RenderWorker
+from video_automation.effect_library import LibraryScan
+from video_automation.jobs import NONE, RANDOM, VideoJob
+from video_automation.settings import Settings
+from video_automation.widgets import OrderedSources, ScanSources, time_label
 
 
-# =========================
-# CẤU HÌNH
-# =========================
-
-AUDIO_EXTENSIONS = {
-    ".mp3",
-    ".m4a",
-    ".aac"
-}
-
-IMAGE_EXTENSIONS = {
-    ".jpg",
-    ".jpeg",
-    ".png",
-    ".webp"
+FOLDERS = {
+    "audio": "Nguồn audio",
+    "images": "Nguồn ảnh",
+    "output": "Output",
+    "used_audio": "Audio đã dùng",
+    "used_images": "Ảnh đã dùng",
+    "ffmpeg_dir": "FFmpeg",
 }
 
 
 class MainWindow(QMainWindow):
-
-    def __init__(self):
+    def __init__(self, settings=None):
         super().__init__()
-
-        self.setWindowTitle("Video Automation")
-        self.resize(1000, 760)
-        self.setMinimumSize(850, 650)
-
-        # Worker phải được giữ tham chiếu
-        # trong suốt thời gian render.
-        self.render_worker = None
-
-        self.is_rendering = False
-        self.last_report = None
-
-        # =========================
-        # CENTRAL WIDGET
-        # =========================
-
-        central_widget = QWidget()
-        self.setCentralWidget(central_widget)
-
-        main_layout = QVBoxLayout(central_widget)
-        main_layout.setContentsMargins(24, 20, 24, 20)
-        main_layout.setSpacing(14)
-
-        # =========================
-        # HEADER
-        # =========================
-
-        title = QLabel("VIDEO AUTOMATION")
-        title.setObjectName("title")
-
-        subtitle = QLabel(
-            "Công cụ tự động tạo video từ hình ảnh và âm thanh"
-        )
-        subtitle.setObjectName("subtitle")
-
-        main_layout.addWidget(title)
-        main_layout.addWidget(subtitle)
-
-        # =========================
-        # 1. FOLDER SELECTION
-        # =========================
-
-        folder_group = QGroupBox("1. Nguồn dữ liệu")
-
-        folder_layout = QVBoxLayout(folder_group)
-        folder_layout.setSpacing(10)
-
-        # Audio folder
-        self.audio_folder_edit = QLineEdit()
-        self.audio_folder_edit.setReadOnly(True)
-        self.audio_folder_edit.setPlaceholderText(
-            "Chưa chọn thư mục Audio"
-        )
-
-        self.audio_folder_button = QPushButton("Chọn thư mục")
-        self.audio_folder_button.clicked.connect(
-            self.choose_audio_folder
-        )
-
-        folder_layout.addLayout(
-            self.create_folder_row(
-                "Audio:",
-                self.audio_folder_edit,
-                self.audio_folder_button
-            )
-        )
-
-        # Image folder
-        self.image_folder_edit = QLineEdit()
-        self.image_folder_edit.setReadOnly(True)
-        self.image_folder_edit.setPlaceholderText(
-            "Chưa chọn thư mục Images"
-        )
-
-        self.image_folder_button = QPushButton("Chọn thư mục")
-        self.image_folder_button.clicked.connect(
-            self.choose_image_folder
-        )
-
-        folder_layout.addLayout(
-            self.create_folder_row(
-                "Images:",
-                self.image_folder_edit,
-                self.image_folder_button
-            )
-        )
-
-        # Output folder
-        self.output_folder_edit = QLineEdit()
-        self.output_folder_edit.setReadOnly(True)
-        self.output_folder_edit.setPlaceholderText(
-            "Chưa chọn thư mục Output"
-        )
-
-        self.output_folder_button = QPushButton("Chọn thư mục")
-        self.output_folder_button.clicked.connect(
-            self.choose_output_folder
-        )
-
-        folder_layout.addLayout(
-            self.create_folder_row(
-                "Output:",
-                self.output_folder_edit,
-                self.output_folder_button
-            )
-        )
-
-        main_layout.addWidget(folder_group)
-
-        # =========================
-        # 2. AUDIO SELECTION
-        # =========================
-
-        audio_group = QGroupBox("2. Chọn các file Audio")
-
-        audio_layout = QVBoxLayout(audio_group)
-
-        self.audio_list = QListWidget()
-        self.audio_list.setMinimumHeight(190)
-
-        self.audio_list.itemChanged.connect(
-            self.update_selected_audio_count
-        )
-
-        audio_layout.addWidget(self.audio_list)
-
-        # Các nút chọn nhanh
-        audio_button_layout = QHBoxLayout()
-
-        self.select_all_button = QPushButton("Chọn tất cả")
-        self.select_all_button.clicked.connect(
-            self.select_all_audio
-        )
-
-        self.clear_button = QPushButton("Bỏ chọn tất cả")
-        self.clear_button.clicked.connect(
-            self.clear_all_audio
-        )
-
-        self.selected_audio_label = QLabel(
-            "Đã chọn: 0 audio"
-        )
-
-        audio_button_layout.addWidget(
-            self.select_all_button
-        )
-
-        audio_button_layout.addWidget(
-            self.clear_button
-        )
-
-        audio_button_layout.addStretch()
-
-        audio_button_layout.addWidget(
-            self.selected_audio_label
-        )
-
-        audio_layout.addLayout(audio_button_layout)
-
-        main_layout.addWidget(
-            audio_group,
-            stretch=1
-        )
-
-        # =========================
-        # 3. VIDEO SETTINGS
-        # =========================
-
-        settings_group = QGroupBox("3. Thiết lập video")
-
-        settings_layout = QHBoxLayout(settings_group)
-
-        image_label = QLabel("Số ảnh cho mỗi video:")
-
-        self.image_count_combo = QComboBox()
-
-        self.image_count_combo.addItem("1 ảnh", 1)
-        self.image_count_combo.addItem("2 ảnh", 2)
-        self.image_count_combo.addItem("4 ảnh", 4)
-
-        self.image_count_combo.setCurrentIndex(0)
-
-        self.image_count_combo.currentIndexChanged.connect(
-            self.update_ready_state
-        )
-
-        settings_layout.addWidget(image_label)
-
-        settings_layout.addWidget(
-            self.image_count_combo
-        )
-
-        settings_layout.addStretch()
-
-        main_layout.addWidget(settings_group)
-
-        # =========================
-        # 4. RENDER STATUS
-        # =========================
-
-        status_group = QGroupBox("4. Tiến trình")
-
-        status_layout = QVBoxLayout(status_group)
-
-        self.status_label = QLabel(
-            "Chọn thư mục dữ liệu để bắt đầu."
-        )
-
-        self.progress_bar = QProgressBar()
-        self.progress_bar.setValue(0)
-
-        status_layout.addWidget(self.status_label)
-        status_layout.addWidget(self.progress_bar)
-
-        main_layout.addWidget(status_group)
-
-        # =========================
-        # RENDER BUTTON
-        # =========================
-
-        self.render_button = QPushButton(
-            "BẮT ĐẦU RENDER"
-        )
-
-        self.render_button.setObjectName(
-            "renderButton"
-        )
-
-        self.render_button.setEnabled(False)
-
-        self.render_button.clicked.connect(
-            self.start_render
-        )
-
-        main_layout.addWidget(self.render_button)
-
-        # =========================
-        # STYLESHEET
-        # =========================
-
-        self.setStyleSheet("""
-            QMainWindow {
-                background-color: #F5F7FB;
-            }
-
-            QLabel#title {
-                font-size: 25px;
-                font-weight: bold;
-                color: #1E293B;
-            }
-
-            QLabel#subtitle {
-                font-size: 13px;
-                color: #64748B;
-                margin-bottom: 5px;
-            }
-
-            QGroupBox {
-                font-size: 14px;
-                font-weight: bold;
-                color: #334155;
-                border: 1px solid #DCE3ED;
-                border-radius: 9px;
-                margin-top: 10px;
-                padding: 12px;
-                background-color: white;
-            }
-
-            QGroupBox::title {
-                subcontrol-origin: margin;
-                left: 12px;
-                padding: 0 5px;
-            }
-
-            QLineEdit {
-                padding: 8px;
-                border: 1px solid #DCE3ED;
-                border-radius: 5px;
-                background-color: #F8FAFC;
-                color: #475569;
-            }
-
-            QPushButton {
-                padding: 9px 15px;
-                border: 1px solid #CBD5E1;
-                border-radius: 6px;
-                background-color: white;
-                color: #334155;
-                font-weight: 600;
-            }
-
-            QPushButton:hover {
-                background-color: #EFF6FF;
-                border-color: #93C5FD;
-            }
-
-            QPushButton:disabled {
-                background-color: #E2E8F0;
-                color: #94A3B8;
-            }
-
-            QPushButton#renderButton {
-                background-color: #2563EB;
-                color: white;
-                font-size: 15px;
-                font-weight: bold;
-                padding: 13px;
-                border: none;
-                border-radius: 7px;
-            }
-
-            QPushButton#renderButton:hover {
-                background-color: #1D4ED8;
-            }
-
-            QPushButton#renderButton:disabled {
-                background-color: #94A3B8;
-                color: white;
-            }
-
-            QListWidget {
-                border: 1px solid #DCE3ED;
-                border-radius: 5px;
-                background-color: #FAFCFF;
-                padding: 5px;
-            }
-
-            QComboBox {
-                min-width: 100px;
-                padding: 7px;
-                border: 1px solid #CBD5E1;
-                border-radius: 5px;
-                background-color: white;
-            }
-
-            QProgressBar {
-                height: 16px;
-                border: 1px solid #DCE3ED;
-                border-radius: 7px;
-                background-color: #F1F5F9;
-                text-align: center;
-            }
-
-            QProgressBar::chunk {
-                background-color: #2563EB;
-                border-radius: 6px;
-            }
-        """)
-
-    # =========================
-    # TẠO DÒNG CHỌN FOLDER
-    # =========================
-
-    def create_folder_row(
-        self,
-        label_text,
-        line_edit,
-        button
-    ):
-
-        layout = QHBoxLayout()
-
-        label = QLabel(label_text)
-        label.setFixedWidth(65)
-
-        layout.addWidget(label)
-        layout.addWidget(line_edit, stretch=1)
-        layout.addWidget(button)
-
-        return layout
-
-    # =========================
-    # CHỌN THƯ MỤC AUDIO
-    # =========================
-
-    def choose_audio_folder(self):
-
-        folder = QFileDialog.getExistingDirectory(
-            self,
-            "Chọn thư mục Audio"
-        )
-
-        if not folder:
+        self.settings = settings or Settings.load()
+        self.jobs = []
+        self.states = {}
+        self.active = []
+        self.rows = {"audio": [], "images": []}
+        self.sources = {}
+        self.folders = {}
+        self.scans = {"audio": 0, "images": 0}
+        self.scan_tasks = {}
+        self.last_batch_summary = ""
+        self.scan_pool = QThreadPool(self)
+        self.scan_pool.setMaxThreadCount(3)
+        self.editing = None
+        self.worker = None
+        self.library = None
+        self.library_scan = 0
+        self._close_requested = False
+
+        self.setWindowTitle("VideoAutomation")
+        self.resize(1130, 860)
+        central = QWidget()
+        layout = QVBoxLayout(central)
+        self.setCentralWidget(central)
+
+        self.editor = QWidget()
+        layout.addWidget(self.editor, 4)
+        editor_layout = QVBoxLayout(self.editor)
+        editor_layout.addWidget(self._settings_panel())
+
+        sources = QHBoxLayout()
+        editor_layout.addLayout(sources, 1)
+        for kind, title in (("audio", "Chọn audio theo thứ tự ghép"), ("images", "Chọn ảnh theo thứ tự hiển thị")):
+            box = QGroupBox(title)
+            panel = QVBoxLayout(box)
+            source = self.sources[kind] = OrderedSources()
+            panel.addWidget(source)
+            order = QHBoxLayout()
+            order.addWidget(self._button("Lên", lambda _, widget=source: widget.move_current(-1)))
+            order.addWidget(self._button("Xuống", lambda _, widget=source: widget.move_current(1)))
+            panel.addLayout(order)
+            sources.addWidget(box)
+
+        controls = QHBoxLayout()
+        editor_layout.addLayout(controls)
+        self.choices = {}
+        for kind, title in (("overlay", "Overlay"), ("sticker", "Sóng audio"), ("motion", "Chuyển động")):
+            controls.addWidget(QLabel(title))
+            combo = self.choices[kind] = QComboBox()
+            self._populate_choice(kind)
+            controls.addWidget(combo)
+        controls.addWidget(self._button("Tải lại hiệu ứng", self.reload_effects))
+        self.save_job = self._button("Thêm video", self.add_job)
+        controls.addWidget(self.save_job)
+        self.cancel_edit = self._button("Hủy sửa", self.reset_form)
+        controls.addWidget(self.cancel_edit)
+        self.cancel_edit.setEnabled(False)
+
+        table_bar = QHBoxLayout()
+        layout.addLayout(table_bar)
+        table_bar.addWidget(QLabel("Hàng đợi video"), 1)
+        self.edit_button = self._button("Sửa video", self.edit_job)
+        self.remove_button = self._button("Xóa video", self.remove_job)
+        table_bar.addWidget(self.edit_button)
+        table_bar.addWidget(self.remove_button)
+        self.table = QTableWidget(0, 7)
+        self.table.setHorizontalHeaderLabels(("STT", "Tên video", "Audio", "Thời lượng", "Ảnh", "Hiệu ứng", "Trạng thái"))
+        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.setColumnWidth(0, 45)
+        self.table.setColumnWidth(1, 220)
+        self.table.setColumnWidth(5, 220)
+        layout.addWidget(self.table, 2)
+
+        status = QHBoxLayout()
+        layout.addLayout(status)
+        self.start = self._button("Bắt đầu", self.start_render)
+        self.stop = self._button("Dừng", self.stop_render)
+        self.stop.setEnabled(False)
+        status.addWidget(self.start)
+        status.addWidget(self.stop)
+        status.addWidget(self._button("Mở Output", self.open_output))
+        self.current = QProgressBar()
+        self.current.setFormat("Video hiện tại  %p%")
+        self.total = QProgressBar()
+        self.total.setFormat("Cả lô  %v/%m")
+        status.addWidget(self.current, 1)
+        status.addWidget(self.total, 1)
+        self.status = QLabel("Chọn thư mục nguồn để bắt đầu.")
+        layout.addWidget(self.status)
+        self.log = QPlainTextEdit()
+        self.log.setReadOnly(True)
+        self.log.setMaximumBlockCount(1000)
+        layout.addWidget(self.log, 1)
+
+        self.refresh_sources()
+        self.reload_effects()
+
+    @staticmethod
+    def _button(label, callback):
+        button = QPushButton(label)
+        button.clicked.connect(callback)
+        return button
+
+    def _settings_panel(self):
+        panel = QGroupBox("Thư mục và xuất video")
+        grid = QGridLayout(panel)
+        for index, (name, label) in enumerate(FOLDERS.items()):
+            row, column = divmod(index, 2)
+            base = column * 3
+            grid.addWidget(QLabel(label), row, base)
+            field = self.folders[name] = QLineEdit(getattr(self.settings, name))
+            field.editingFinished.connect(self.persist_settings)
+            grid.addWidget(field, row, base + 1)
+            grid.addWidget(self._button("Chọn", lambda _, key=name: self.choose_folder(key)), row, base + 2)
+
+        encoding = QHBoxLayout()
+        self.encoder = QComboBox()
+        self.encoder.addItem("CPU · x264", "libx264")
+        self.encoder.addItem("NVIDIA · NVENC", "h264_nvenc")
+        self.encoder.setCurrentIndex(max(0, self.encoder.findData(self.settings.encoder)))
+        self.crf = QSpinBox()
+        self.crf.setRange(0, 51)
+        self.crf.setValue(self.settings.crf)
+        self.bitrate = QLineEdit(self.settings.bitrate)
+        self.bitrate.setPlaceholderText("Ví dụ 9500k")
+        for item in (self.encoder, QLabel("CRF / CQ"), self.crf, QLabel("Bitrate tùy chọn"), self.bitrate):
+            encoding.addWidget(item)
+        encoding.addWidget(self._button("Làm mới nguồn", self.refresh_sources))
+        grid.addLayout(encoding, 3, 0, 1, 6)
+        self.encoder.currentIndexChanged.connect(self.persist_settings)
+        self.crf.valueChanged.connect(self.persist_settings)
+        self.bitrate.editingFinished.connect(self.persist_settings)
+        return panel
+
+    def choose_folder(self, name):
+        field = self.folders[name]
+        selected = QFileDialog.getExistingDirectory(self, FOLDERS[name], field.text())
+        if not selected:
             return
+        field.setText(selected)
+        used = {"audio": "used_audio", "images": "used_images"}.get(name)
+        if used and not self.folders[used].text():
+            self.folders[used].setText(str(Path(selected) / "Da_su_dung"))
+        self.persist_settings()
+        if name in self.sources:
+            self.refresh_sources()
+        elif name == "ffmpeg_dir":
+            self.refresh_sources()
+            self.reload_effects()
 
-        self.audio_folder_edit.setText(folder)
+    def persist_settings(self, *_):
+        for name, field in self.folders.items():
+            setattr(self.settings, name, field.text().strip())
+        self.settings.encoder = self.encoder.currentData()
+        self.settings.crf = self.crf.value()
+        self.settings.bitrate = self.bitrate.text().strip()
+        try:
+            self.settings.save()
+        except OSError as error:
+            self.statusBar().showMessage(f"Không lưu được cài đặt: {error}", 8000)
 
-        self.load_audio_files(Path(folder))
+    def refresh_sources(self, preserve_report=False):
+        if not preserve_report:
+            self.last_batch_summary = ""
+        for kind in self.sources:
+            previous = self.scan_tasks.pop(kind, None)
+            if previous:
+                previous.cancelled.set()
+            self.scans[kind] += 1
+            directory = self.folders[kind].text().strip()
+            if directory:
+                self.status.setText("Đang đọc thư mục nguồn…")
+                task = ScanSources(self.scans[kind], kind, directory, self.folders["ffmpeg_dir"].text().strip())
+                self.scan_tasks[kind] = task
+                task.signals.finished.connect(self.scan_finished)
+                self.scan_pool.start(task)
+            else:
+                self.rows[kind] = []
+        self.update_sources()
 
-    def load_audio_files(self, folder):
-
-        self.audio_list.clear()
-
-        audio_files = sorted(
-            path for path in folder.iterdir()
-            if (
-                path.is_file()
-                and path.suffix.lower() in AUDIO_EXTENSIONS
-            )
-        )
-
-        for audio_path in audio_files:
-
-            item = QListWidgetItem(audio_path.name)
-
-            item.setData(
-                Qt.ItemDataRole.UserRole,
-                str(audio_path)
-            )
-
-            item.setFlags(
-                item.flags()
-                | Qt.ItemFlag.ItemIsUserCheckable
-            )
-
-            item.setCheckState(
-                Qt.CheckState.Unchecked
-            )
-
-            self.audio_list.addItem(item)
-
-        self.update_selected_audio_count()
-
-        if not audio_files:
-            self.status_label.setText(
-                "Không tìm thấy file MP3, M4A hoặc AAC."
-            )
-
-    # =========================
-    # CHỌN THƯ MỤC IMAGES
-    # =========================
-
-    def choose_image_folder(self):
-
-        folder = QFileDialog.getExistingDirectory(
-            self,
-            "Chọn thư mục Images"
-        )
-
-        if not folder:
+    def scan_finished(self, token, kind, rows, warnings):
+        if token != self.scans[kind]:
             return
+        self.scan_tasks.pop(kind, None)
+        self.rows[kind] = rows
+        self.update_sources()
+        if self.worker is None:
+            self.status.setText(self.last_batch_summary or
+                                f"{len(self.rows['audio'])} audio · {len(self.rows['images'])} ảnh")
+        if warnings:
+            self.log.appendPlainText("\n".join(warnings))
+        if self.worker is None:
+            self.refresh_table()
 
-        self.image_folder_edit.setText(folder)
+    def update_sources(self, selected=None):
+        others = [job for index, job in enumerate(self.jobs) if index != self.editing]
+        for kind, source in self.sources.items():
+            occupied = {path for job in others for path in getattr(job, kind)}
+            active = source.paths if selected is None else selected.get(kind, ())
+            source.set_sources(self.rows[kind], occupied, [path for path in active if path not in occupied])
 
-        self.update_ready_state()
+    def _populate_choice(self, kind, selected=RANDOM):
+        combo = self.choices[kind]
+        combo.clear()
+        combo.addItem("Ngẫu nhiên", RANDOM)
+        if kind != "motion":
+            combo.addItem("Không", NONE)
+        if self.library:
+            for entry in self.library.entries(kind):
+                combo.addItem(entry.title, entry.id)
+        combo.setCurrentIndex(max(0, combo.findData(selected)))
 
-    # =========================
-    # CHỌN THƯ MỤC OUTPUT
-    # =========================
+    def reload_effects(self):
+        self.library_scan += 1
+        task = LibraryScan(self.library_scan, self.folders["ffmpeg_dir"].text().strip())
+        task.signals.finished.connect(self.effects_loaded)
+        self.scan_pool.start(task)
 
-    def choose_output_folder(self):
-
-        folder = QFileDialog.getExistingDirectory(
-            self,
-            "Chọn thư mục Output"
-        )
-
-        if not folder:
+    def effects_loaded(self, token, library, warnings):
+        if token != self.library_scan:
             return
+        self.library = library
+        for kind, combo in self.choices.items():
+            self._populate_choice(kind, combo.currentData())
+        if warnings:
+            self.log.appendPlainText("\n".join(warnings))
 
-        self.output_folder_edit.setText(folder)
-
-        self.update_ready_state()
-
-    # =========================
-    # LẤY AUDIO ĐÃ CHỌN
-    # =========================
-
-    def get_selected_audio_files(self):
-
-        selected_files = []
-
-        for index in range(self.audio_list.count()):
-
-            item = self.audio_list.item(index)
-
-            if item.checkState() == Qt.CheckState.Checked:
-
-                audio_path = item.data(
-                    Qt.ItemDataRole.UserRole
-                )
-
-                selected_files.append(
-                    Path(audio_path)
-                )
-
-        return selected_files
-
-    # =========================
-    # LẤY DANH SÁCH ẢNH
-    # =========================
-
-    def get_available_images(self):
-
-        folder_text = self.image_folder_edit.text()
-
-        if not folder_text:
-            return []
-
-        folder = Path(folder_text)
-
-        if not folder.is_dir():
-            return []
-
-        return sorted(
-            path for path in folder.iterdir()
-            if (
-                path.is_file()
-                and path.suffix.lower() in IMAGE_EXTENSIONS
-            )
+    def add_job(self):
+        job = VideoJob(
+            tuple(self.sources["audio"].paths), tuple(self.sources["images"].paths),
+            **{kind: combo.currentData() for kind, combo in self.choices.items()},
         )
-
-    # =========================
-    # CHỌN TẤT CẢ AUDIO
-    # =========================
-
-    def select_all_audio(self):
-
-        self.audio_list.blockSignals(True)
-
-        for index in range(self.audio_list.count()):
-
-            item = self.audio_list.item(index)
-
-            item.setCheckState(
-                Qt.CheckState.Checked
-            )
-
-        self.audio_list.blockSignals(False)
-
-        self.update_selected_audio_count()
-
-    # =========================
-    # BỎ CHỌN TẤT CẢ AUDIO
-    # =========================
-
-    def clear_all_audio(self):
-
-        self.audio_list.blockSignals(True)
-
-        for index in range(self.audio_list.count()):
-
-            item = self.audio_list.item(index)
-
-            item.setCheckState(
-                Qt.CheckState.Unchecked
-            )
-
-        self.audio_list.blockSignals(False)
-
-        self.update_selected_audio_count()
-
-    # =========================
-    # CẬP NHẬT SỐ AUDIO ĐƯỢC CHỌN
-    # =========================
-
-    def update_selected_audio_count(self):
-
-        selected_count = len(
-            self.get_selected_audio_files()
-        )
-
-        self.selected_audio_label.setText(
-            f"Đã chọn: {selected_count} audio"
-        )
-
-        self.update_ready_state()
-
-    # =========================
-    # KIỂM TRA DỮ LIỆU
-    # =========================
-
-    def update_ready_state(self):
-
-        if self.is_rendering:
-            self.render_button.setEnabled(False)
+        try:
+            job.validate(other for index, other in enumerate(self.jobs) if index != self.editing)
+        except ValueError as error:
+            QMessageBox.warning(self, "Kiểm tra video", str(error))
             return
-
-        selected_audio = self.get_selected_audio_files()
-
-        required_images = self.image_count_combo.currentData()
-
-        available_images = self.get_available_images()
-
-        output_text = self.output_folder_edit.text()
-
-        output_valid = (
-            bool(output_text)
-            and Path(output_text).is_dir()
-        )
-
-        ready = (
-            bool(selected_audio)
-            and len(available_images) >= required_images
-            and output_valid
-        )
-
-        self.render_button.setEnabled(ready)
-
-        if not selected_audio:
-            self.status_label.setText(
-                "Hãy chọn ít nhất một file Audio."
-            )
-
-        elif len(available_images) < required_images:
-            self.status_label.setText(
-                f"Không đủ ảnh để bắt đầu. "
-                f"Cần {required_images}, hiện có {len(available_images)} ảnh."
-            )
-
-        elif not output_valid:
-            self.status_label.setText(
-                "Hãy chọn thư mục lưu video."
-            )
-
+        if self.editing is None:
+            self.jobs.append(job)
         else:
-            self.status_label.setText(
-                "Đã chọn đủ thông tin. Sẵn sàng render."
-            )
+            self.states.pop(self.jobs[self.editing], None)
+            self.jobs[self.editing] = job
+        self.reset_form()
+        self.refresh_table()
 
-    # =========================
-    # KHÓA / MỞ CÁC ĐIỀU KHIỂN
-    # =========================
+    def edit_job(self):
+        index = self.table.currentRow()
+        if not 0 <= index < len(self.jobs):
+            return
+        job = self.jobs[index]
+        if self.states.get(job) == "Thành công":
+            return
+        self.editing = index
+        self.update_sources({"audio": job.audio, "images": job.images})
+        for kind in self.choices:
+            self._populate_choice(kind, getattr(job, kind))
+        self.save_job.setText("Lưu video")
+        self.cancel_edit.setEnabled(True)
 
-    def set_controls_enabled(self, enabled):
+    def reset_form(self):
+        self.editing = None
+        self.update_sources({})
+        for kind in self.choices:
+            self._populate_choice(kind)
+        self.save_job.setText("Thêm video")
+        self.cancel_edit.setEnabled(False)
 
-        self.audio_folder_button.setEnabled(enabled)
-        self.image_folder_button.setEnabled(enabled)
-        self.output_folder_button.setEnabled(enabled)
+    def remove_job(self):
+        index = self.table.currentRow()
+        if 0 <= index < len(self.jobs):
+            self.states.pop(self.jobs.pop(index), None)
+            self.reset_form()
+            self.refresh_table()
 
-        self.audio_list.setEnabled(enabled)
+    def refresh_table(self):
+        durations = {path: seconds for path, seconds, _ in self.rows["audio"]}
+        self.table.setRowCount(len(self.jobs))
+        for index, job in enumerate(self.jobs):
+            seconds = [durations.get(path) for path in job.audio]
+            duration = time_label(sum(seconds)) if all(value is not None for value in seconds) else "—"
+            choices = []
+            for kind, combo in self.choices.items():
+                value = getattr(job, kind)
+                item = combo.findData(value)
+                choices.append(combo.itemText(item) if item >= 0 else value)
+            row = (index + 1, job.name, len(job.audio), duration, len(job.images), " / ".join(choices),
+                   self.states.get(job, "Chờ"))
+            for column, value in enumerate(row):
+                self.table.setItem(index, column, QTableWidgetItem(str(value)))
 
-        self.select_all_button.setEnabled(enabled)
-        self.clear_button.setEnabled(enabled)
-
-        self.image_count_combo.setEnabled(enabled)
-
-        self.render_button.setEnabled(
-            enabled and False
-        )
-
-    # =========================
-    # BẮT ĐẦU RENDER
-    # =========================
+    def open_output(self):
+        directory = self.folders["output"].text().strip()
+        if directory and Path(directory).is_dir():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(directory))
 
     def start_render(self):
+        from video_automation.render_worker import RenderWorker
 
-        if self.is_rendering:
+        if self.worker or self.library is None:
+            self.status.setText("Đang tải thư viện hiệu ứng.")
             return
-
-        audio_files = self.get_selected_audio_files()
-
-        image_folder = Path(
-            self.image_folder_edit.text()
-        )
-
-        output_folder = Path(
-            self.output_folder_edit.text()
-        )
-
-        images_per_video = self.image_count_combo.currentData()
-
-        # Kiểm tra dữ liệu lần cuối.
-        if not audio_files:
-            QMessageBox.warning(
-                self,
-                "Thiếu Audio",
-                "Hãy chọn ít nhất một file Audio."
-            )
+        self.active = [(index, job) for index, job in enumerate(self.jobs)
+                       if self.states.get(job) != "Thành công"]
+        if not self.active:
+            self.status.setText("Thêm video vào hàng đợi trước khi render.")
             return
-
-        available_images = self.get_available_images()
-
-        if len(available_images) < images_per_video:
-            QMessageBox.warning(
-                self,
-                "Không đủ ảnh",
-                "Số lượng ảnh hiện tại không đủ để bắt đầu render."
-            )
+        if not self.folders["output"].text().strip():
+            self.status.setText("Hãy chọn thư mục Output.")
             return
+        for used, source in (("used_audio", "audio"), ("used_images", "images")):
+            if not self.folders[used].text().strip() and self.folders[source].text().strip():
+                self.folders[used].setText(str(Path(self.folders[source].text()) / "Da_su_dung"))
+        self.persist_settings()
 
-        if not output_folder.is_dir():
-            QMessageBox.warning(
-                self,
-                "Output không hợp lệ",
-                "Hãy chọn thư mục Output hợp lệ."
-            )
-            return
+        for _, job in self.active:
+            self.states[job] = "Chưa chạy"
+        self.refresh_table()
+        self.total.setRange(0, len(self.active))
+        self.total.setValue(0)
+        self.current.setValue(0)
+        self.status.setText("Đang kiểm tra lô…")
+        self.batch_positions = {index: position for position, (index, _) in enumerate(self.active, 1)}
+        self.worker = RenderWorker(self.active, replace(self.settings), self.library, self)
+        self.worker.progress_changed.connect(self.render_progress)
+        self.worker.job_finished.connect(self.job_finished)
+        self.worker.batch_finished.connect(self.batch_finished)
+        self.worker.finished.connect(self.worker_finished)
+        self.set_rendering(True)
+        self.worker.start()
 
-        # =========================
-        # XÁC NHẬN RENDER
-        # =========================
+    def set_rendering(self, running):
+        for widget in (self.editor, self.edit_button, self.remove_button, self.start):
+            widget.setEnabled(not running)
+        self.stop.setEnabled(running)
 
-        confirmation = QMessageBox.question(
-            self,
-            "Xác nhận Render",
-            (
-                f"Số video dự kiến: {len(audio_files)}\n"
-                f"Số ảnh mỗi video: {images_per_video}\n"
-                f"Số ảnh hiện có: {len(available_images)}\n\n"
-                "Bắt đầu render?"
-            ),
-            QMessageBox.StandardButton.Yes
-            | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.Yes
-        )
+    def render_progress(self, index, value, message):
+        position = self.batch_positions[index]
+        self.status.setText(f"{position}/{len(self.active)} · {self.jobs[index].name} · {message}")
+        self.current.setValue(value)
+        self.table.setItem(index, 6, QTableWidgetItem("Đang render" if value else "Kiểm tra"))
+        if value == 0:
+            self.log.appendPlainText(f"{self.jobs[index].name}: {message}")
 
-        if confirmation != QMessageBox.StandardButton.Yes:
-            return
+    def job_finished(self, report):
+        self.states[self.jobs[report.index]] = report.status
+        self.table.setItem(report.index, 6, QTableWidgetItem(report.status))
+        self.total.setValue(self.total.value() + 1)
+        summary = f"{report.status} · {report.name} · {report.elapsed:.1f} giây"
+        if report.output:
+            summary += f" → {report.output.name} · {time_label(report.duration)}"
+        for detail in (report.effects, report.error, *report.warnings, f"Log: {report.log}"):
+            if detail:
+                summary += "\n" + detail
+        self.log.appendPlainText(summary)
 
-        # =========================
-        # KHỞI TẠO WORKER
-        # =========================
+    def batch_finished(self, reports, error):
+        if error:
+            self.log.appendPlainText(f"Không thể chạy lô: {error}")
+        counts = {status: sum(item.status == status for item in reports)
+                  for status in ("Thành công", "Lỗi", "Đã hủy")}
+        summary = (f"{counts['Thành công']} thành công · {counts['Lỗi']} lỗi · "
+                   f"{counts['Đã hủy']} đã hủy · {len(self.active) - len(reports)} chưa chạy")
+        self.status.setText(summary)
+        self.log.appendPlainText(summary)
+        self.last_batch_summary = summary
 
-        self.is_rendering = True
-        self.last_report = None
-
-        self.progress_bar.setValue(0)
-
-        self.status_label.setText(
-            "Đang khởi tạo quá trình render..."
-        )
-
-        self.set_controls_enabled(False)
-
-        self.render_button.setText(
-            "ĐANG RENDER..."
-        )
-
-        self.render_worker = RenderWorker(
-            audio_files=audio_files,
-            image_folder=image_folder,
-            output_folder=output_folder,
-            images_per_video=images_per_video
-        )
-
-        # Kết nối tín hiệu tiến trình.
-        self.render_worker.progress_changed.connect(
-            self.on_progress_changed
-        )
-
-        # Kết nối báo cáo cuối cùng.
-        self.render_worker.batch_finished.connect(
-            self.on_batch_finished
-        )
-
-        # Kết nối khi worker kết thúc.
-        self.render_worker.finished.connect(
-            self.on_worker_finished
-        )
-
-        self.render_worker.start()
-
-    # =========================
-    # NHẬN TIẾN TRÌNH
-    # =========================
-
-    def on_progress_changed(self, percentage, message):
-
-        self.progress_bar.setValue(percentage)
-
-        self.status_label.setText(message)
-
-    # =========================
-    # NHẬN BÁO CÁO
-    # =========================
-
-    def on_batch_finished(self, report):
-
-        self.last_report = report
-
-    # =========================
-    # WORKER KẾT THÚC
-    # =========================
-
-    def on_worker_finished(self):
-
-        self.is_rendering = False
-
-        # Giữ worker tham chiếu đến khi thread kết thúc.
-        worker = self.render_worker
-
-        self.render_worker = None
-
-        if worker is not None:
-            worker.deleteLater()
-
-        self.render_button.setText(
-            "BẮT ĐẦU RENDER"
-        )
-
-        self.progress_bar.setValue(100)
-
-        # Tải lại danh sách audio.
-        # Các file đã dùng đã được chuyển vào Da_su_dung.
-        audio_folder_text = self.audio_folder_edit.text()
-
-        if audio_folder_text:
-            audio_folder = Path(audio_folder_text)
-
-            if audio_folder.is_dir():
-                self.load_audio_files(audio_folder)
-
-        self.set_controls_enabled(True)
-
-        self.update_ready_state()
-
-        self.status_label.setText(
-            "Đã kết thúc quá trình xử lý. Xem báo cáo kết quả."
-        )
-
-        if self.last_report:
-
-            QMessageBox.information(
-                self,
-                "Kết quả Render",
-                self.last_report
-            )
-
+    def worker_finished(self):
+        worker = self.worker
+        self.worker = None
+        worker.deleteLater()
+        self.set_rendering(False)
+        if self._close_requested:
+            self.close()
         else:
+            summary = self.status.text()
+            self.refresh_sources(preserve_report=True)
+            self.status.setText(summary)
 
-            QMessageBox.warning(
-                self,
-                "Kết quả Render",
-                "Worker đã kết thúc nhưng không nhận được báo cáo."
-            )
-
-    # =========================
-    # KHÔNG ĐÓNG CỬA SỔ KHI ĐANG RENDER
-    # =========================
+    def stop_render(self):
+        if self.worker:
+            self.stop.setEnabled(False)
+            self.status.setText("Đang dừng…")
+            self.worker.cancel()
 
     def closeEvent(self, event):
-
-        if (
-            self.render_worker is not None
-            and self.render_worker.isRunning()
-        ):
-
-            QMessageBox.warning(
-                self,
-                "Đang Render",
-                "Video vẫn đang được render.\n"
-                "Hãy chờ quá trình hoàn tất trước khi đóng cửa sổ."
-            )
-
+        if self.worker and self.worker.isRunning():
+            answer = QMessageBox.question(self, "Dừng render", "Dừng lô đang chạy và đóng ứng dụng?")
+            if answer != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
+            self._close_requested = True
+            self.stop_render()
             event.ignore()
             return
-
+        for task in self.scan_tasks.values():
+            task.cancelled.set()
+        self.scan_pool.clear()
+        self.persist_settings()
         event.accept()
 
 
 def main():
-
     app = QApplication(sys.argv)
-
     window = MainWindow()
     window.show()
-
     return app.exec()
 
 

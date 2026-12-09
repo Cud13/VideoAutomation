@@ -5,7 +5,7 @@ import subprocess
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
-FFMPEG = Path(r"C:\Tools\FFmpeg\bin\ffmpeg.exe")
+from video_automation.ffmpeg_service import find_tools
 
 IMAGE_PATH = PROJECT_ROOT / "assets" / "test_media" / "test.jpg"
 OVERLAY_DIR = PROJECT_ROOT / "assets" / "overlays"
@@ -51,7 +51,7 @@ def create_preview(name):
 
 
     command = [
-        str(FFMPEG),
+        str(find_tools().ffmpeg),
         "-y",
 
         "-loop", "1",
@@ -86,8 +86,8 @@ def create_preview(name):
 
 
 def main():
-    if not FFMPEG.exists():
-        raise FileNotFoundError(f"Khong tim thay FFmpeg: {FFMPEG}")
+    if not find_tools().ffmpeg.exists():
+        raise FileNotFoundError(f"Khong tim thay FFmpeg: {find_tools().ffmpeg}")
 
     if not IMAGE_PATH.exists():
         raise FileNotFoundError(f"Khong tim thay anh mau: {IMAGE_PATH}")

@@ -1,22 +1,13 @@
-
 {
-    "color": [
-        "natural",
-        "warm_cinematic",
-        "cool_cinematic",
-        "vintage"
+    "effects": [
+        {"id": "orange_bokeh", "title": "Bokeh cam", "type": "overlay", "path": "assets/overlays/orange_bokeh.mp4", "seconds": 6},
+        {"id": "rain", "title": "Mưa", "type": "overlay", "path": "assets/overlays/rain.mp4", "seconds": 6},
+        {"id": "snow", "title": "Tuyết", "type": "overlay", "path": "assets/overlays/snow.mp4", "seconds": 6},
+        {"id": "visualizer_waveform", "title": "Sóng audio", "type": "sticker", "path": "assets/stickers/visualizer_waveform.mp4", "seconds": 6},
+        {"id": "static", "title": "Đứng yên", "type": "motion"},
+        {"id": "zoom_loop", "title": "Zoom chậm vòng lặp", "type": "motion"}
     ],
-    "motion": [
-        "static",
-        "slow_zoom_in",
-        "slow_zoom_out",
-        "slow_pan"
-    ],
-    "overlay": [
-        "none",
-        "rain",
-        "snow",
-        "fog",
-        "sunlight"
-    ]
+    "color": ["natural", "warm_cinematic", "cool_cinematic", "vintage"],
+    "motion": ["static", "slow_zoom_in", "slow_zoom_out", "slow_pan"],
+    "overlay": ["none", "rain", "snow", "fog", "sunlight"]
 }
