@@ -62,15 +62,11 @@ class MainWindow(QMainWindow):
 
         sources = QHBoxLayout()
         editor_layout.addLayout(sources, 1)
-        for kind, title in (("audio", "Chọn audio theo thứ tự ghép"), ("images", "Chọn ảnh theo thứ tự hiển thị")):
+        for kind, title in (("audio", "Audio"), ("images", "Ảnh nền")):
             box = QGroupBox(title)
             panel = QVBoxLayout(box)
             source = self.sources[kind] = OrderedSources()
             panel.addWidget(source)
-            order = QHBoxLayout()
-            order.addWidget(self._button("Lên", lambda _, widget=source: widget.move_current(-1)))
-            order.addWidget(self._button("Xuống", lambda _, widget=source: widget.move_current(1)))
-            panel.addLayout(order)
             sources.addWidget(box)
 
         controls = QHBoxLayout()

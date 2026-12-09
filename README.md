@@ -17,7 +17,7 @@ Chọn thư mục chứa cả `ffmpeg.exe` và `ffprobe.exe` nếu app chưa tì
 ## Tạo lô video
 
 1. Chọn thư mục audio và ảnh, sau đó chọn các file theo thứ tự muốn dùng.
-2. Chọn hiệu ứng hoặc dùng **Ngẫu nhiên** rồi bấm **Thêm video**. Dùng **Sửa video** để đổi ảnh hoặc đổi thứ tự audio bằng nút **Lên** và **Xuống**.
+2. Chọn hiệu ứng hoặc dùng **Ngẫu nhiên** rồi bấm **Thêm video**. Dùng **Sửa video** để đổi file hoặc hiệu ứng. Thứ tự tích quyết định thứ tự ghép audio và hiển thị ảnh.
 3. Chọn Output và hai thư mục đã dùng. Mặc định, thư mục đã dùng được gợi ý là `Da_su_dung` trong từng nguồn.
 4. Bấm **Bắt đầu**. App render lần lượt, báo lý do nếu một video lỗi và tiếp tục với video còn lại. Dùng **Dừng** để hủy video đang chạy và dừng lô.
 5. Xem kết quả ở báo cáo cuối lô. Log cho từng video nằm trong `logs` ở Output. Dùng **Mở Output** để xem các file đã hoàn thành.

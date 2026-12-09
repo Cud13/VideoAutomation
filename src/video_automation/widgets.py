@@ -36,7 +36,6 @@ class OrderedSources(QListWidget):
         for path in selected:
             if path not in seen:
                 self._add(path, None, None, occupied)
-        self._renumber()
         self.blockSignals(False)
 
     def _add(self, path, duration, image, occupied):
@@ -46,7 +45,6 @@ class OrderedSources(QListWidget):
         item = QListWidgetItem(text)
         item.setToolTip(str(path))
         item.setData(Qt.ItemDataRole.UserRole, path)
-        item.setData(Qt.ItemDataRole.UserRole + 1, text)
         item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
         if path in occupied:
             item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEnabled)
@@ -62,30 +60,6 @@ class OrderedSources(QListWidget):
                 self.paths.append(path)
         elif path in self.paths:
             self.paths.remove(path)
-        self.blockSignals(True)
-        self._renumber()
-        self.blockSignals(False)
-
-    def _renumber(self):
-        order = {path: i for i, path in enumerate(self.paths, 1)}
-        for i in range(self.count()):
-            item = self.item(i)
-            number = order.get(item.data(Qt.ItemDataRole.UserRole))
-            label = item.data(Qt.ItemDataRole.UserRole + 1)
-            item.setText(f"{number}. {label}" if number else label)
-
-    def move_current(self, step):
-        item = self.currentItem()
-        path = item.data(Qt.ItemDataRole.UserRole) if item else None
-        if path not in self.paths:
-            return
-        old = self.paths.index(path)
-        new = old + step
-        if 0 <= new < len(self.paths):
-            self.paths[old], self.paths[new] = self.paths[new], self.paths[old]
-            self.blockSignals(True)
-            self._renumber()
-            self.blockSignals(False)
 
 
 class ScanSignals(QObject):
