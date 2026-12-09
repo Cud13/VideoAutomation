@@ -14,7 +14,7 @@ from .ffmpeg_service import find_tools, probe
 from .jobs import NONE, RANDOM
 from .paths import PROJECT_ROOT
 from .render_pipeline import Layer
-from .render_plan import FPS, HEIGHT, WIDTH
+from .render_plan import FPS, HEIGHT, MOTION_OPTIONS, WIDTH
 
 DEFAULT_MANIFEST = PROJECT_ROOT / "config" / "effects.json"
 BLENDS = {"screen", "addition", "lighten", "normal", "multiply", "overlay"}
@@ -54,7 +54,7 @@ def load_layer(row, root, tools):
 
 
 def load_motion(row, _root, _tools):
-    if row["id"] not in {"static", "zoom_loop"}:
+    if row["id"] not in MOTION_OPTIONS:
         raise ValueError("chuyển động chưa được đăng ký")
     return None
 

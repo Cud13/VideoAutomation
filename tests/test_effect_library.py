@@ -22,8 +22,10 @@ class TestEffectLibrary(unittest.TestCase):
     def test_validate_bundled_and_keep_random_choices(self):
         library, warnings = load_library(self.tools)
         self.assertEqual(warnings, [])
-        self.assertEqual(len(library.entries("overlay")), 6)
-        self.assertEqual(len(library.entries("sticker")), 3)
+        self.assertEqual(len(library.entries("overlay")), 8)
+        self.assertEqual(len(library.entries("sticker")), 5)
+        self.assertEqual({item.id for item in library.entries("motion")},
+                         {"static", "zoom_loop", "pan_horizontal_loop", "pan_vertical_loop"})
         job = VideoJob((Path("test.m4a"),), (Path("test.jpg"),))
         motion, layers, _ = library.select(job, seed=8)
         self.assertEqual((motion, layers), library.select(job, seed=8)[:2])

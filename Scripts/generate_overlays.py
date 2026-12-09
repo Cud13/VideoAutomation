@@ -52,15 +52,14 @@ def make_overlay(style):
 def drifting_lights(style):
     dust = style == "gold_dust"
     rng = Random(style)
-    count = 95 if dust else 24
+    count = 112 if dust else 52
     particles = []
     for _ in range(count):
         if dust:
             x, y = rng.uniform(40, WIDTH - 40), rng.uniform(40, HEIGHT * 0.74)
         else:
-            side = rng.choice((0.16, 0.84))
-            x = WIDTH * (side + rng.uniform(-0.12, 0.12))
-            y = rng.uniform(HEIGHT * 0.25, HEIGHT * 0.84)
+            x = rng.uniform(45, WIDTH - 45)
+            y = rng.uniform(45, HEIGHT - 45)
         particles.append((x, y, rng.random() * tau, rng.uniform(0.5, 1.0)))
 
     def render(index):
@@ -69,11 +68,11 @@ def drifting_lights(style):
         draw = ImageDraw.Draw(frame)
         for x, y, phase, size in particles:
             angle = theta + phase
-            left = x + (19 if dust else 30) * sin(angle)
-            top = y + (12 if dust else 22) * cos(angle)
-            glow = (0.58 + 0.34 * sin(angle + 0.6)) if dust else 0.10 + 0.90 * (0.5 + 0.5 * sin(angle)) ** 3
-            radius = (1.6 + 2.4 * size) if dust else (2.4 + 3.1 * size)
-            color = (255, 185, 91) if dust else (235, 245, 130)
+            left = x + (31 if dust else 37) * sin(angle)
+            top = y + (19 if dust else 28) * cos(angle)
+            glow = (0.73 + 0.24 * sin(angle + 0.6)) if dust else 0.18 + 0.82 * (0.5 + 0.5 * sin(angle)) ** 2
+            radius = (2.8 + 3.2 * size) if dust else (4.0 + 4.2 * size)
+            color = (255, 208, 108) if dust else (244, 255, 160)
             rgb = tuple(round(value * glow * size) for value in color)
             draw.ellipse((left-radius, top-radius, left+radius, top+radius), fill=rgb)
         halo = frame.filter(ImageFilter.GaussianBlur(2 if dust else 6))
@@ -83,25 +82,77 @@ def drifting_lights(style):
 
 
 def low_mist():
-    # Compose broad, soft sprites at half resolution. Keep the upper image clear.
+    # Use several heights and vary density so the background remains visible.
     width, height = WIDTH // 2, HEIGHT // 2
     sprite = Image.new("L", (580, 170))
-    ImageDraw.Draw(sprite).ellipse((53, 51, 527, 119), fill=93)
+    ImageDraw.Draw(sprite).ellipse((53, 45, 527, 125), fill=116)
     sprite = sprite.filter(ImageFilter.GaussianBlur(26))
-    clouds = [(-65, 0, 0.4), (175, 16, 2.1), (480, -6, 4.5), (680, 27, 5.0)]
+    clouds = [(-90, 8, 1.7, 0.50), (540, 74, 5.1, 0.57), (122, 146, 0.4, 0.76),
+              (590, 222, 3.2, 0.67), (-115, 265, 2.3, 0.82), (295, 332, 4.5, 0.77),
+              (40, height - 138, 5.0, 0.9), (565, height - 130, 1.0, 0.9)]
+    wisps = [(left, top, phase, sprite.point(lambda x: round(x * density)))
+             for left, top, phase, density in clouds]
 
     def render(index):
         angle = tau * (index % FRAMES) / FRAMES
         mist = Image.new("L", (width, height))
-        for left, rise, phase in clouds:
-            position = (round(left + 48 * sin(angle + phase)),
-                        round(height - 150 + rise + 12 * cos(angle + phase)))
+        for left, top, phase, wisp in wisps:
+            position = (round(left + 78 * sin(angle + phase)),
+                        round(top + 18 * cos(angle + phase)))
             layer = Image.new("L", mist.size)
-            layer.paste(sprite, position)
+            layer.paste(wisp, position)
             mist = ImageChops.add(mist, layer)
         tinted = Image.merge("RGB", (mist.point(lambda x: round(0.79 * x)),
                                      mist.point(lambda x: round(0.9 * x)), mist))
         return tinted.resize((WIDTH, HEIGHT), Image.Resampling.BILINEAR)
+
+    return render
+
+
+def falling_petals():
+    rng = Random("petals")
+    margin = 32
+    particles = [(rng.uniform(0, WIDTH), rng.uniform(0, HEIGHT + 2 * margin),
+                  rng.uniform(7, 16), rng.random() * tau, rng.uniform(0.68, 1.0))
+                 for _ in range(43)]
+
+    def render(index):
+        phase = (index % FRAMES) / FRAMES
+        frame = Image.new("RGB", (WIDTH, HEIGHT))
+        draw = ImageDraw.Draw(frame)
+        for x, y, size, offset, brightness in particles:
+            angle = phase * tau + offset
+            cx = x + 37 * sin(angle)
+            cy = (y + (HEIGHT + 2 * margin) * phase) % (HEIGHT + 2 * margin) - margin
+            angle_x, angle_y = cos(angle), sin(angle)
+            width = size * (0.28 + 0.45 * abs(cos(angle * 2)))
+            points = [(cx + dx * angle_x - dy * angle_y, cy + dx * angle_y + dy * angle_x)
+                      for dx, dy in ((-size, 0), (-size * .4, -width), (size * .45, -width * .8),
+                                     (size, 0), (size * .25, width), (-size * .54, width * .72))]
+            draw.polygon(points, fill=tuple(round(value * brightness) for value in (255, 140, 184)))
+        return frame
+
+    return render
+
+
+def blue_glimmers():
+    rng = Random("blue_glimmers")
+    glimmers = [(rng.uniform(25, WIDTH - 25), rng.uniform(25, HEIGHT - 25),
+                 rng.random() * tau, rng.uniform(0.5, 1.0)) for _ in range(60)]
+
+    def render(index):
+        theta = tau * (index % FRAMES) / FRAMES
+        core = Image.new("RGB", (WIDTH, HEIGHT))
+        draw = ImageDraw.Draw(core)
+        for x, y, phase, strength in glimmers:
+            angle = theta + phase
+            x += 29 * cos(angle)
+            y += 21 * sin(angle)
+            intensity = strength * (0.24 + 0.76 * (0.5 + 0.5 * sin(2 * theta + phase)) ** 2)
+            radius = 2 + 7 * intensity
+            rgb = tuple(round(value * intensity) for value in (130, 218, 255))
+            draw.ellipse((x - radius, y - radius, x + radius, y + radius), fill=rgb)
+        return ImageChops.add(core, core.filter(ImageFilter.GaussianBlur(9)))
 
     return render
 
@@ -114,6 +165,8 @@ def main():
         "gold_dust": lambda: drifting_lights("gold_dust"),
         "fireflies": lambda: drifting_lights("fireflies"),
         "low_mist": low_mist,
+        "falling_petals": falling_petals,
+        "blue_glimmers": blue_glimmers,
     }
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("names", metavar="overlay", nargs="*")

@@ -11,6 +11,8 @@ MIN_LOOP = 30 * FPS
 MAX_LOOP = 180 * FPS
 FALLBACK_LOOP = 60 * FPS
 ZOOM_AMOUNT = 0.04
+PAN_ZOOM = 1.08
+MOTION_OPTIONS = ("static", "zoom_loop", "pan_horizontal_loop", "pan_vertical_loop")
 MAX_LAYERS = 6
 
 

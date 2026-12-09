@@ -3,6 +3,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from video_automation.file_ops import move_used, publish, write_concat
+from video_automation.render_pipeline import background_filter
 from video_automation.render_plan import choose_loop, plan_segments
 
 
@@ -19,6 +20,14 @@ class TestRenderPlan(unittest.TestCase):
     def test_layer_loop_lcm_and_fallback(self):
         self.assertEqual(choose_loop([180, 240]), (1440, True))
         self.assertEqual(choose_loop([179, 173]), (1800, False))
+
+    def test_looping_pan_uses_one_axis_and_full_period(self):
+        horizontal = background_filter("pan_horizontal_loop", 900, ())
+        vertical = background_filter("pan_vertical_loop", 900, ())
+        self.assertIn("x='(iw-iw/zoom)*(0.5+0.42*sin(2*PI*on/900))'", horizontal)
+        self.assertIn("y='ih/2-(ih/zoom/2)'", horizontal)
+        self.assertIn("x='iw/2-(iw/zoom/2)'", vertical)
+        self.assertIn("y='(ih-ih/zoom)*(0.5+0.42*sin(2*PI*on/900))'", vertical)
 
     def test_publish_move_and_quotes(self):
         with TemporaryDirectory() as directory:

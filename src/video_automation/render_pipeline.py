@@ -15,7 +15,8 @@ from .file_ops import publish, write_concat
 from .jobs import VideoJob
 from .processes import RenderProcess
 from .render_plan import (
-    FPS, GOP, HEIGHT, MAX_LAYERS, WIDTH, ZOOM_AMOUNT, choose_loop, plan_segments,
+    FPS, GOP, HEIGHT, MAX_LAYERS, MOTION_OPTIONS, PAN_ZOOM, WIDTH, ZOOM_AMOUNT, choose_loop,
+    plan_segments,
 )
 
 
@@ -68,13 +69,24 @@ def encoder_args(encoder, crf, bitrate):
 
 def background_filter(motion, loop, layers):
     fmt = "gbrp" if layers else "yuv420p"
-    scale = 2 if motion == "zoom_loop" else 1
+    scale = 1 if motion == "static" else 2
     w, h = WIDTH * scale, HEIGHT * scale
     filters = [f"scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos",
                f"crop={w}:{h}", "setsar=1"]
-    if motion == "zoom_loop":
-        zoom = f"1+{ZOOM_AMOUNT}*(1-cos(2*PI*on/{loop}))/2"
-        filters.append(f"zoompan=z='{zoom}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
+    if motion != "static":
+        angle = f"2*PI*on/{loop}"
+        x = "iw/2-(iw/zoom/2)"
+        y = "ih/2-(ih/zoom/2)"
+        if motion == "zoom_loop":
+            zoom = f"1+{ZOOM_AMOUNT}*(1-cos({angle}))/2"
+        else:
+            zoom = str(PAN_ZOOM)
+            position = f"0.5+0.42*sin({angle})"
+            if motion == "pan_horizontal_loop":
+                x = f"(iw-iw/zoom)*({position})"
+            else:
+                y = f"(ih-ih/zoom)*({position})"
+        filters.append(f"zoompan=z='{zoom}':x='{x}':y='{y}'"
                        f":d=1:s={WIDTH}x{HEIGHT}:fps={FPS}")
     filters.extend((f"fps={FPS}", f"format={fmt}"))
     return ",".join(filters)
@@ -124,7 +136,7 @@ def render_job(job: VideoJob, output: Path, tools, runner: RenderProcess, log: P
                motion="static", layers=(), encoder="libx264", crf=18, bitrate="",
                progress=None, loop_frames=None) -> Result:
     job.validate()
-    if motion not in {"static", "zoom_loop"} or len(layers) > MAX_LAYERS:
+    if motion not in MOTION_OPTIONS or len(layers) > MAX_LAYERS:
         raise ValueError("Cấu hình hiệu ứng không hợp lệ.")
     encode = encoder_args(encoder, crf, bitrate)
     warnings = []
@@ -233,7 +245,7 @@ def main():
     parser.add_argument("--image", nargs="+", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--ffmpeg-dir")
-    parser.add_argument("--motion", choices=("static", "zoom_loop", "random"), default="static")
+    parser.add_argument("--motion", choices=(*MOTION_OPTIONS, "random"), default="static")
     parser.add_argument("--overlay", default="none", help="ID hiệu ứng trong manifest")
     parser.add_argument("--sticker", default="none", help="ID sticker trong manifest")
     parser.add_argument("--seed", type=int)
