@@ -18,24 +18,20 @@ def time_label(seconds: float) -> str:
 
 
 class OrderedSources(QListWidget):
-    def __init__(self):
+    def __init__(self, selection):
         super().__init__()
         self.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         self.setAlternatingRowColors(True)
-        self.paths = []
+        self.paths = selection
         self.itemChanged.connect(self._changed)
 
-    def set_sources(self, rows, occupied, selected):
+    def set_sources(self, rows, occupied, missing=()):
         self.blockSignals(True)
         self.clear()
-        self.paths = list(selected)
-        seen = set()
         for path, duration, image in rows:
-            seen.add(path)
             self._add(path, duration, image, occupied)
-        for path in selected:
-            if path not in seen:
-                self._add(path, None, None, occupied)
+        for path in missing:
+            self._add(path, None, None, occupied)
         self.blockSignals(False)
 
     def _add(self, path, duration, image, occupied):
@@ -67,11 +63,11 @@ class ScanSignals(QObject):
 
 
 class ScanSources(QRunnable):
-    def __init__(self, token, kind, directory, ffmpeg_dir):
+    def __init__(self, token, kind, directories, ffmpeg_dir):
         super().__init__()
         self.token = token
         self.kind = kind
-        self.directory = directory
+        self.directories = directories
         self.ffmpeg_dir = ffmpeg_dir
         self.signals = ScanSignals()
         self.cancelled = Event()
@@ -79,30 +75,44 @@ class ScanSources(QRunnable):
     def run(self):
         rows, warnings = [], []
         try:
-            is_audio = self.kind == "audio"
-            extensions = AUDIO_EXTENSIONS if is_audio else IMAGE_EXTENSIONS
-            tool = find_tools(self.ffmpeg_dir).ffprobe if is_audio else None
-            paths = sorted(Path(self.directory).iterdir(), key=lambda path: path.name.casefold())
-            for path in paths:
+            audio = self.kind != "images"
+            extensions = AUDIO_EXTENSIONS if audio else IMAGE_EXTENSIONS
+            tool = find_tools(self.ffmpeg_dir).ffprobe if audio else None
+            visited = set()
+            for value in self.directories:
                 if self.cancelled.is_set():
                     return
-                if not path.is_file() or path.suffix.lower() not in extensions:
-                    continue
                 try:
-                    if is_audio:
-                        data = probe(path, "format=duration", tool=tool)
-                        rows.append((path.absolute(), float(data["format"]["duration"]), None))
-                    else:
-                        reader = QImageReader(str(path))
-                        reader.setAutoTransform(True)
-                        size = reader.size().scaled(120, 72, Qt.AspectRatioMode.KeepAspectRatio)
-                        reader.setScaledSize(size)
-                        image: QImage = reader.read()
-                        if image.isNull():
-                            raise ValueError(reader.errorString())
-                        rows.append((path.absolute(), None, image))
-                except (OSError, ValueError, KeyError, RuntimeError, TimeoutExpired) as error:
-                    warnings.append(f"{path.name}: {error}")
+                    directory = Path(value).resolve()
+                    if directory in visited:
+                        continue
+                    visited.add(directory)
+                    for path in directory.iterdir():
+                        if self.cancelled.is_set():
+                            return
+                        if not path.is_file() or path.suffix.lower() not in extensions:
+                            continue
+                        try:
+                            rows.append(self._read_media(path, tool))
+                        except (OSError, ValueError, KeyError, RuntimeError, TimeoutExpired) as error:
+                            warnings.append(f"{path}: {error}")
+                except (OSError, ValueError, RuntimeError) as error:
+                    warnings.append(f"{value}: {error}")
         except (OSError, ValueError, RuntimeError) as error:
             warnings.append(str(error))
+        rows.sort(key=lambda row: (row[0].name.casefold(), str(row[0].parent).casefold()))
         self.signals.finished.emit(self.token, self.kind, rows, warnings)
+
+    @staticmethod
+    def _read_media(path, tool):
+        if tool is not None:
+            data = probe(path, "format=duration", tool=tool)
+            return path, float(data["format"]["duration"]), None
+        reader = QImageReader(str(path))
+        reader.setAutoTransform(True)
+        size = reader.size().scaled(120, 72, Qt.AspectRatioMode.KeepAspectRatio)
+        reader.setScaledSize(size)
+        image: QImage = reader.read()
+        if image.isNull():
+            raise ValueError(reader.errorString())
+        return path, None, image

@@ -47,9 +47,9 @@ class Result:
 
 def encoder_args(encoder, crf, bitrate):
     if bitrate and not re.fullmatch(r"[1-9][0-9]*(?:[kKmM])?", bitrate):
-        raise ValueError("Bitrate không hợp lệ. Ví dụ: 9500k.")
+        raise ValueError("Invalid bitrate. For example, enter 9500k.")
     if not 0 <= crf <= 51:
-        raise ValueError("CRF/CQ cần nằm trong khoảng 0–51.")
+        raise ValueError("CRF/CQ must be between 0 and 51.")
     if encoder == "h264_nvenc":
         rate = ["-rc", "vbr", "-cq", str(crf), "-b:v", "0"]
         if bitrate:
@@ -62,7 +62,7 @@ def encoder_args(encoder, crf, bitrate):
                     "-bufsize", bitrate, "-x264-params", "nal-hrd=cbr"]
         specific = ["-preset", "medium", "-sc_threshold", "0", *rate]
     else:
-        raise ValueError(f"Encoder không hỗ trợ: {encoder}")
+        raise ValueError(f"Unsupported encoder: {encoder}")
     return ["-c:v", encoder, *specific, "-profile:v", "high", "-pix_fmt", "yuv420p",
             "-r", str(FPS), "-g", str(GOP), "-keyint_min", str(GOP)]
 
@@ -118,18 +118,18 @@ def verify(runner, tools, path, expected, audio_codec, frames, log):
     required = ("h264", "High", WIDTH, HEIGHT, f"{FPS}/1", "yuv420p", str(frames))
     actual = tuple(video.get(key) for key in fields)
     if actual != required:
-        raise ValueError(f"Thông số video không đạt: {dict(zip(fields, actual))}")
+        raise ValueError(f"Output video properties failed validation: {dict(zip(fields, actual))}")
     if audio.get("codec_name") != audio_codec:
-        raise ValueError(f"Codec audio đầu ra không khớp: {audio.get('codec_name')}")
+        raise ValueError(f"Output audio codec does not match the source: {audio.get('codec_name')}")
     duration = Fraction(data["format"]["duration"])
     audio_duration = Fraction(audio["duration"])
     video_duration = Fraction(video["duration"])
     tolerance = Fraction(1, 2)
     if any(abs(value - expected) > tolerance for value in (duration, audio_duration)):
-        raise ValueError(f"Thời lượng đầu ra lệch audio nguồn: {float(duration):.3f} s.")
+        raise ValueError(f"Output duration differs from the source audio: {float(duration):.3f} s.")
     # Matroska intermediates store timestamps to the nearest millisecond.
     if abs(video_duration - Fraction(frames, FPS)) > Fraction(2, 1000):
-        raise ValueError(f"Mốc kết thúc hình lệch số khung: {float(video_duration):.3f} s.")
+        raise ValueError(f"Video duration does not match its frame count: {float(video_duration):.3f} s.")
 
 
 def render_job(job: VideoJob, output: Path, tools, runner: RenderProcess, log: Path, *,
@@ -137,18 +137,18 @@ def render_job(job: VideoJob, output: Path, tools, runner: RenderProcess, log: P
                progress=None, loop_frames=None) -> Result:
     job.validate()
     if motion not in MOTION_OPTIONS or len(layers) > MAX_LAYERS:
-        raise ValueError("Cấu hình hiệu ứng không hợp lệ.")
+        raise ValueError("Invalid effect settings.")
     encode = encoder_args(encoder, crf, bitrate)
     warnings = []
     timings = {}
     report = progress or (lambda percent, label: None)
-    report(0, "Kiểm tra")
+    report(0, "Checking inputs")
     start = time.perf_counter()
     infos = []
     for path in [*job.audio, *job.images]:
         runner.check()
         if not path.is_file():
-            raise FileNotFoundError(f"Không tìm thấy file: {path}")
+            raise FileNotFoundError(f"File not found: {path}")
     for path in job.audio:
         infos.append(inspect_audio(runner, tools, path, log))
     duration = sum(info.duration for info in infos)
@@ -156,11 +156,11 @@ def render_job(job: VideoJob, output: Path, tools, runner: RenderProcess, log: P
     loop, seamless = choose_loop([layer.frames for layer in layers])
     if loop_frames is not None:
         if loop_frames <= 0 or loop_frames % GOP:
-            raise ValueError(f"Đoạn lặp phải là bội số của {GOP} khung.")
+            raise ValueError(f"Loop length must be a multiple of {GOP} frames.")
         loop = loop_frames
         seamless = all(loop % layer.frames == 0 for layer in layers)
     if not seamless:
-        warnings.append("Chu kỳ hiệu ứng vượt giới hạn hoặc không chia hết. Điểm lặp có thể giật.")
+        warnings.append("The effect periods do not fit the loop length. A jump may be visible at the loop boundary.")
     segments = plan_segments(total_frames, len(job.images), loop)
 
     output.mkdir(parents=True, exist_ok=True)
@@ -169,7 +169,7 @@ def render_job(job: VideoJob, output: Path, tools, runner: RenderProcess, log: P
         size = dimensions["streams"][0]
         ratio = size["width"] / size["height"]
         if abs(ratio / (WIDTH / HEIGHT) - 1) > 0.02:
-            warnings.append(f"{image.name}: ảnh khác 16:9, cắt giữa để phủ khung.")
+            warnings.append(f"{image.name}: image is outside the 16:9 aspect ratio and will be center-cropped.")
     # Use the reference output video bitrate when CRF makes the final size unknown.
     rate = 9_500_000
     if bitrate:
@@ -178,7 +178,7 @@ def render_job(job: VideoJob, output: Path, tools, runner: RenderProcess, log: P
     estimate = ceil(float(duration) * rate / 8) + sum(item.path.stat().st_size for item in infos)
     free = shutil.disk_usage(output).free
     if free < estimate * 1.1:
-        warnings.append(f"Dung lượng trống {free / 2**30:.2f} GB có thể không đủ (ước tính {estimate / 2**30:.2f} GB).")
+        warnings.append(f"Available space may be insufficient ({free / 2**30:.2f} GB free, {estimate / 2**30:.2f} GB estimated).")
     with log.open("a", encoding="utf-8") as journal:
         for warning in warnings:
             print(warning, file=journal)
@@ -189,8 +189,8 @@ def render_job(job: VideoJob, output: Path, tools, runner: RenderProcess, log: P
         audio_input = prepare_audio(infos, work)
         list_path = work / "video.ffconcat"
         part = work / (job.name + ".mp4.part")
-        timings["Chuẩn bị"] = time.perf_counter() - start
-        report(3, "Render đoạn lặp")
+        timings["Preparation"] = time.perf_counter() - start
+        report(3, "Rendering loop clips")
         start = time.perf_counter()
         encoded_total = sum((loop if segment.repeat else 0) + segment.tail for segment in segments)
         encoded_done = 0
@@ -207,14 +207,14 @@ def render_job(job: VideoJob, output: Path, tools, runner: RenderProcess, log: P
                 def clip_progress(key, value):
                     if key == "frame":
                         report(3 + 85 * (encoded_done + min(frames, value)) / encoded_total,
-                               f"Render ảnh {index}/{len(job.images)}")
+                               f"Rendering image {index}/{len(job.images)}")
                 runner.run(clip_command(tools, image, motion, layers, frames, loop, phase, encode, path),
                            log, f"Render {path.name}", clip_progress)
                 encoded_done += frames
                 clips.extend([(path, frames / FPS)] * repeat)
-        timings["Render đoạn"] = time.perf_counter() - start
+        timings["Clip rendering"] = time.perf_counter() - start
 
-        report(88, "Ghép và ghi MP4")
+        report(88, "Writing MP4")
         write_concat(list_path, clips)
         start = time.perf_counter()
         runner.run([
@@ -222,32 +222,32 @@ def render_job(job: VideoJob, output: Path, tools, runner: RenderProcess, log: P
             "-progress", "pipe:1", "-nostats", "-f", "concat", "-safe", "0", "-i", list_path,
             *audio_input, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "copy",
             "-video_track_timescale", "90000", "-movflags", "+faststart", "-f", "mp4", part,
-        ], log, "Ghép và mux", lambda key, value: (
-            report(88 + 10 * min(1, max(0, value / (1_000_000 * float(duration)))), "Ghép và ghi MP4")
+        ], log, "Combining video and audio", lambda key, value: (
+            report(88 + 10 * min(1, max(0, value / (1_000_000 * float(duration)))), "Writing MP4")
             if key == "out_time_us" else None
         ))
-        timings["Ghép MP4"] = time.perf_counter() - start
+        timings["MP4 assembly"] = time.perf_counter() - start
 
-        report(98, "Kiểm tra đầu ra")
+        report(98, "Verifying output")
         start = time.perf_counter()
         verify(runner, tools, part, duration, infos[0].codec, total_frames, log)
         with runner.lock:
             runner.check()
             final = publish(part, output, job.name + ".mp4")
-        timings["Xác minh và chốt file"] = time.perf_counter() - start
-    report(100, "Hoàn tất")
+        timings["Output verification"] = time.perf_counter() - start
+    report(100, "Done")
     return Result(final, float(duration), total_frames, timings, tuple(warnings))
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Render một video từ audio và ảnh theo thứ tự.")
+    parser = argparse.ArgumentParser(description="Render a video from ordered audio and images.")
     parser.add_argument("--audio", nargs="+", type=Path, required=True)
     parser.add_argument("--image", nargs="+", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--ffmpeg-dir")
     parser.add_argument("--motion", choices=(*MOTION_OPTIONS, "random"), default="static")
-    parser.add_argument("--overlay", default="none", help="ID hiệu ứng trong manifest")
-    parser.add_argument("--sticker", default="none", help="ID sticker trong manifest")
+    parser.add_argument("--overlay", default="none", help="Effect ID in the manifest")
+    parser.add_argument("--sticker", default="none", help="Waveform ID in the manifest")
     parser.add_argument("--seed", type=int)
     parser.add_argument("--encoder", choices=("libx264", "h264_nvenc"), default="libx264")
     parser.add_argument("--crf", type=int, default=18)

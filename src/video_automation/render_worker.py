@@ -30,9 +30,9 @@ class JobReport:
 def prepare_folders(output, used_audio, used_images, jobs):
     source_dirs = {file.parent.resolve() for _, job in jobs for file in (*job.audio, *job.images)}
     if any(path.resolve() in source_dirs for path in (used_audio, used_images)):
-        raise ValueError("Thư mục file đã dùng cần khác thư mục nguồn.")
+        raise ValueError("Used-file folders must differ from source folders.")
     if output.resolve() in {used_audio.resolve(), used_images.resolve()}:
-        raise ValueError("Output cần khác thư mục file đã dùng.")
+        raise ValueError("The output folder must differ from the used-file folders.")
     for folder in {output, used_audio, used_images}:
         folder.mkdir(parents=True, exist_ok=True)
         with NamedTemporaryFile(dir=folder, prefix=".va-write-"):
@@ -62,7 +62,7 @@ class RenderWorker(QThread):
         try:
             self.runner.check()
             if not all((self.settings.output, self.settings.used_audio, self.settings.used_images)):
-                raise ValueError("Chọn Output và thư mục cho audio, ảnh đã dùng.")
+                raise ValueError("Choose an output folder and folders for used audio and images.")
             encoder_args(self.settings.encoder, self.settings.crf, self.settings.bitrate)
             tools = find_tools(self.settings.ffmpeg_dir)
             output = Path(self.settings.output)
@@ -91,11 +91,11 @@ class RenderWorker(QThread):
 
         def progress(value, stage):
             elapsed = time.perf_counter() - start
-            eta = f" · còn khoảng {max(0, round(elapsed * (100 / value - 1)))} giây" if 3 < value < 99 else ""
+            eta = f" · about {max(0, round(elapsed * (100 / value - 1)))} s remaining" if 3 < value < 99 else ""
             self.progress_changed.emit(index, round(value), stage + eta)
 
         try:
-            self.progress_changed.emit(index, 0, "Kiểm tra")
+            self.progress_changed.emit(index, 0, "Checking inputs")
             with log.open("w", encoding="utf-8") as journal:
                 print(f"Video: {job.name}", file=journal)
                 motion, layers, label = self.library.select(job)
@@ -106,11 +106,11 @@ class RenderWorker(QThread):
                 progress=progress,
             )
         except Cancelled:
-            return JobReport(index, job.name, "Đã hủy", time.perf_counter() - start, log, effects=label)
+            return JobReport(index, job.name, "Canceled", time.perf_counter() - start, log, effects=label)
         except Exception as error:
             with log.open("a", encoding="utf-8") as journal:
-                print(f"Lỗi: {error}", file=journal)
-            return JobReport(index, job.name, "Lỗi", time.perf_counter() - start, log,
+                print(f"Error: {error}", file=journal)
+            return JobReport(index, job.name, "Failed", time.perf_counter() - start, log,
                              effects=label, error=str(error))
 
         # A published output is valid. Finish this job's bookkeeping if the rest of the batch stops.
@@ -120,13 +120,13 @@ class RenderWorker(QThread):
                 try:
                     move_used(path, destination)
                 except (OSError, ValueError) as error:
-                    warnings.append(f"Không chuyển được {path.name}: {error}")
+                    warnings.append(f"Could not move {path.name}: {error}")
         with log.open("a", encoding="utf-8") as journal:
-            print(f"Đầu ra: {result.output}", file=journal)
-            print(f"{result.frames} khung, {result.duration:.3f} giây audio", file=journal)
+            print(f"Output: {result.output}", file=journal)
+            print(f"{result.frames} frames, {result.duration:.3f} seconds of audio", file=journal)
             for stage, seconds in result.timings.items():
-                print(f"{stage}: {seconds:.3f} giây", file=journal)
+                print(f"{stage}: {seconds:.3f} s", file=journal)
             for warning in warnings:
                 print(warning, file=journal)
-        return JobReport(index, job.name, "Thành công", time.perf_counter() - start, log,
+        return JobReport(index, job.name, "Completed", time.perf_counter() - start, log,
                          result.output, result.duration, label, warnings=tuple(warnings))

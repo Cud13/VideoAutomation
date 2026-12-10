@@ -40,7 +40,7 @@ def find_tools(directory: str | Path | None = None) -> FFmpegTools:
         pair = [legacy / name for name in names]
         if all(path.is_file() for path in pair):
             return FFmpegTools(*pair)
-    raise FileNotFoundError("Không tìm thấy FFmpeg và FFprobe. Hãy chọn thư mục chứa cả hai trong cài đặt.")
+    raise FileNotFoundError("FFmpeg and FFprobe were not found. Select a folder containing both programs.")
 
 
 def run_hidden(command, **kwargs):
@@ -64,7 +64,7 @@ def get_media_duration(path: Path) -> float:
     data = probe(path, "format=duration", tool=find_tools().ffprobe)
     duration = float(data["format"]["duration"])
     if duration <= 0:
-        raise ValueError(f"Thời lượng không hợp lệ: {path.name}")
+        raise ValueError(f"Invalid media duration: {path.name}")
     return duration
 
 

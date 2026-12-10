@@ -33,32 +33,47 @@ class TestBatchUI(unittest.TestCase):
             time.sleep(0.01)
         self.assertTrue(condition(), "Qt did not finish the requested operation")
 
-    def test_complete_batch_and_preserve_invalid_inputs(self):
+    def test_batch_uses_two_audio_sources_and_preserves_invalid_inputs(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
-            audio, images, output, used_audio, used_images = [
-                root / name for name in ("audio", "images", "output", "used audio", "used images")
+            audio, audio_secondary, images, output, used_audio, used_images = [
+                root / name for name in ("audio", "audio 2", "images", "output", "used audio", "used images")
             ]
             audio.mkdir()
+            audio_secondary.mkdir()
             images.mkdir()
-            for name, rate in (("A", 44100), ("B", 48000), ("C", 44100)):
+            tracks = ((audio, "A", 44100, 300), (audio, "B", 48000, 400),
+                      (audio, "D", 44100, 500), (audio_secondary, "D", 44100, 600))
+            for folder, name, rate, frequency in tracks:
                 result = run_hidden([
                     self.tools.ffmpeg, "-v", "error", "-f", "lavfi",
-                    "-i", f"sine=d=0.75:r={rate}", "-c:a", "aac", audio / (name + ".m4a"),
+                    "-i", f"sine=d=0.75:r={rate}:f={frequency}", "-c:a", "aac", folder / (name + ".m4a"),
                 ], capture_output=True, timeout=20)
                 self.assertEqual(result.returncode, 0, result.stderr)
             for name, color in (("A", "white"), ("B", "black")):
                 Image.new("RGB", (320, 180), color).save(images / (name + ".png"))
-            settings = Settings(str(audio), str(images), str(output), str(used_audio), str(used_images))
+            settings = Settings(str(audio), str(images), str(output), str(used_audio), str(used_images),
+                                audio_secondary=str(audio_secondary))
             with patch("video_automation.main.Settings.save"):
                 window = MainWindow(settings)
                 window.show()
                 try:
                     self.wait_for(lambda: window.library is not None and len(window.rows["audio"]) == 3
+                                  and len(window.rows["audio_secondary"]) == 1
                                   and len(window.rows["images"]) == 2)
-                    for audio_indices, image_index in (([0, 1], 0), ([2], 1)):
-                        for index in audio_indices:
-                            window.sources["audio"].item(index).setCheckState(Qt.CheckState.Checked)
+                    rendered_tracks = (audio_secondary / "D.m4a", audio / "D.m4a")
+                    expected_audio = tuple(path.read_bytes() for path in rendered_tracks)
+                    self.assertEqual(window.sources["audio_secondary"].count(), 1)
+                    self.assertEqual(window.refresh_button.text(), "Refresh Sources")
+                    self.assertEqual(window.choices["sticker"].itemText(0), "Random")
+                    thick = window.choices["sticker"].findData("visualizer_thick_white")
+                    self.assertEqual(window.choices["sticker"].itemText(thick), "Thick White Waveform")
+                    for audio_choices, image_index in (
+                        ((("audio", 0), ("audio", 1)), 0),
+                        ((("audio_secondary", 0), ("audio", 2)), 1),
+                    ):
+                        for panel, index in audio_choices:
+                            window.sources[panel].item(index).setCheckState(Qt.CheckState.Checked)
                         window.sources["images"].item(image_index).setCheckState(Qt.CheckState.Checked)
                         for kind, value in (("overlay", "orange_bokeh"), ("sticker", "visualizer_waveform"),
                                             ("motion", "zoom_loop")):
@@ -66,17 +81,19 @@ class TestBatchUI(unittest.TestCase):
                             field.setCurrentIndex(field.findData(value))
                         window.save_job.click()
                     self.assertEqual(window.table.rowCount(), 2)
+                    self.assertEqual(window.jobs[1].audio, rendered_tracks)
                     window.start.click()
                     self.wait_for(lambda: window.worker is None)
-                    self.assertEqual(window.table.item(0, 6).text(), "Lỗi")
-                    self.assertEqual(window.table.item(1, 6).text(), "Thành công", window.log.toPlainText())
+                    self.assertEqual(window.table.item(0, 6).text(), "Failed")
+                    self.assertEqual(window.table.item(1, 6).text(), "Completed", window.log.toPlainText())
                     self.assertTrue((audio / "A.m4a").is_file())
                     self.assertTrue((audio / "B.m4a").is_file())
                     self.assertTrue((images / "A.png").is_file())
-                    self.assertTrue((output / "C.mp4").is_file())
-                    self.assertTrue((used_audio / "C.m4a").is_file())
+                    self.assertTrue((output / "D.mp4").is_file())
+                    self.assertEqual((used_audio / "D.m4a").read_bytes(), expected_audio[0])
+                    self.assertEqual((used_audio / "D_1.m4a").read_bytes(), expected_audio[1])
                     self.assertTrue((used_images / "B.png").is_file())
-                    self.assertFalse((audio / "C.m4a").exists())
+                    self.assertTrue(all(not path.exists() for path in rendered_tracks))
                     self.assertFalse(list(output.rglob("*.part")))
                     self.assertEqual(len(list((output / "logs").glob("*.log"))), 2)
                 finally:
@@ -86,3 +103,41 @@ class TestBatchUI(unittest.TestCase):
                     window.scan_pool.waitForDone()
                     window.close()
                     self.app.processEvents()
+
+    def test_refresh_button_updates_both_audio_panels_and_keeps_valid_checks(self):
+        with TemporaryDirectory() as directory, patch("video_automation.main.Settings.save"):
+            root = Path(directory)
+            first = root / "Nguồn một"
+            second = root / "Nguồn hai"
+            first.mkdir()
+            second.mkdir()
+            keep = first / "keep.m4a"
+            remove = second / "remove.m4a"
+            result = run_hidden([
+                self.tools.ffmpeg, "-v", "error", "-f", "lavfi", "-i", "sine=d=0.3",
+                "-c:a", "aac", keep,
+            ], capture_output=True, timeout=20)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            data = keep.read_bytes()
+            remove.write_bytes(data)
+            window = MainWindow(Settings(audio=str(first), audio_secondary=str(second)))
+            window.show()
+            try:
+                self.wait_for(lambda: not window.scan_tasks)
+                self.assertEqual([view.count() for view in window.sources.values()], [1, 1, 0])
+                window.sources["audio_secondary"].item(0).setCheckState(Qt.CheckState.Checked)
+                window.sources["audio"].item(0).setCheckState(Qt.CheckState.Checked)
+                (first / "new-one.m4a").write_bytes(data)
+                (second / "new-two.m4a").write_bytes(data)
+                remove.unlink()
+                window.refresh_button.click()
+                self.wait_for(lambda: not window.scan_tasks)
+                self.assertEqual([row[0].name for row in window.rows["audio"]], ["keep.m4a", "new-one.m4a"])
+                self.assertEqual([row[0].name for row in window.rows["audio_secondary"]], ["new-two.m4a"])
+                self.assertEqual(window.selection["audio"], [keep])
+                self.assertEqual(window.sources["audio"].item(0).checkState(), Qt.CheckState.Checked)
+                self.assertIn("Audio 1: 2 · Audio 2: 1", window.status.text())
+            finally:
+                window.scan_pool.waitForDone()
+                window.close()
+                self.app.processEvents()

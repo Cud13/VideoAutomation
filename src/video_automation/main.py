@@ -3,7 +3,7 @@ from dataclasses import replace
 from pathlib import Path
 import sys
 
-from PySide6.QtCore import QThreadPool, QUrl
+from PySide6.QtCore import QLocale, QThreadPool, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QFormLayout, QGridLayout, QGroupBox,
@@ -19,13 +19,19 @@ from video_automation.widgets import OrderedSources, ScanSources, time_label
 
 
 FOLDERS = {
-    "audio": "Nguồn audio",
-    "images": "Nguồn ảnh",
+    "audio": "Audio Source 1",
+    "audio_secondary": "Audio Source 2",
+    "images": "Image Source",
     "output": "Output",
-    "used_audio": "Audio đã dùng",
-    "used_images": "Ảnh đã dùng",
+    "used_audio": "Used Audio",
+    "used_images": "Used Images",
     "ffmpeg_dir": "FFmpeg",
 }
+
+
+SOURCE_FIELDS = {"audio": ("audio", "audio_secondary"), "images": ("images",)}
+USED_FIELDS = {"audio": "used_audio", "images": "used_images"}
+SOURCE_TITLES = {"audio": "Audio 1", "audio_secondary": "Audio 2", "images": "Background Images"}
 
 
 class MainWindow(QMainWindow):
@@ -35,10 +41,12 @@ class MainWindow(QMainWindow):
         self.jobs = []
         self.states = {}
         self.active = []
-        self.rows = {"audio": [], "images": []}
+        self.rows = {panel: [] for panel in SOURCE_TITLES}
         self.sources = {}
+        self.source_boxes = {}
+        self.selection = {kind: [] for kind in SOURCE_FIELDS}
         self.folders = {}
-        self.scans = {"audio": 0, "images": 0}
+        self.scans = {panel: 0 for panel in SOURCE_TITLES}
         self.scan_tasks = {}
         self.last_batch_summary = ""
         self.scan_pool = QThreadPool(self)
@@ -62,37 +70,39 @@ class MainWindow(QMainWindow):
 
         sources = QHBoxLayout()
         editor_layout.addLayout(sources, 1)
-        for kind, title in (("audio", "Audio"), ("images", "Ảnh nền")):
-            box = QGroupBox(title)
-            panel = QVBoxLayout(box)
-            source = self.sources[kind] = OrderedSources()
-            panel.addWidget(source)
-            sources.addWidget(box)
+        for kind, panels in SOURCE_FIELDS.items():
+            for key in panels:
+                box = self.source_boxes[key] = QGroupBox(SOURCE_TITLES[key])
+                panel = QVBoxLayout(box)
+                source = self.sources[key] = OrderedSources(self.selection[kind])
+                panel.addWidget(source)
+                sources.addWidget(box, 2 if kind == "audio" else 1)
 
         controls = QHBoxLayout()
         editor_layout.addLayout(controls)
         self.choices = {}
-        for kind, title in (("overlay", "Overlay"), ("sticker", "Sóng audio"), ("motion", "Chuyển động")):
+        for kind, title in (("overlay", "Overlay"), ("sticker", "Waveform"), ("motion", "Motion")):
             controls.addWidget(QLabel(title))
             combo = self.choices[kind] = QComboBox()
+            combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
             self._populate_choice(kind)
             controls.addWidget(combo)
-        controls.addWidget(self._button("Tải lại hiệu ứng", self.reload_effects))
-        self.save_job = self._button("Thêm video", self.add_job)
+        controls.addWidget(self._button("Reload Effects", self.reload_effects))
+        self.save_job = self._button("Add Video", self.add_job)
         controls.addWidget(self.save_job)
-        self.cancel_edit = self._button("Hủy sửa", self.reset_form)
+        self.cancel_edit = self._button("Cancel Edit", self.reset_form)
         controls.addWidget(self.cancel_edit)
         self.cancel_edit.setEnabled(False)
 
         table_bar = QHBoxLayout()
         layout.addLayout(table_bar)
-        table_bar.addWidget(QLabel("Hàng đợi video"), 1)
-        self.edit_button = self._button("Sửa video", self.edit_job)
-        self.remove_button = self._button("Xóa video", self.remove_job)
+        table_bar.addWidget(QLabel("Video Queue"), 1)
+        self.edit_button = self._button("Edit Video", self.edit_job)
+        self.remove_button = self._button("Remove Video", self.remove_job)
         table_bar.addWidget(self.edit_button)
         table_bar.addWidget(self.remove_button)
         self.table = QTableWidget(0, 7)
-        self.table.setHorizontalHeaderLabels(("STT", "Tên video", "Audio", "Thời lượng", "Ảnh", "Hiệu ứng", "Trạng thái"))
+        self.table.setHorizontalHeaderLabels(("No.", "Video Name", "Audio", "Duration", "Images", "Effects", "Status"))
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
@@ -104,19 +114,19 @@ class MainWindow(QMainWindow):
 
         status = QHBoxLayout()
         layout.addLayout(status)
-        self.start = self._button("Bắt đầu", self.start_render)
-        self.stop = self._button("Dừng", self.stop_render)
+        self.start = self._button("Start", self.start_render)
+        self.stop = self._button("Stop", self.stop_render)
         self.stop.setEnabled(False)
         status.addWidget(self.start)
         status.addWidget(self.stop)
-        status.addWidget(self._button("Mở Output", self.open_output))
+        status.addWidget(self._button("Open Output", self.open_output))
         self.current = QProgressBar()
-        self.current.setFormat("Video hiện tại  %p%")
+        self.current.setFormat("Current Video  %p%")
         self.total = QProgressBar()
-        self.total.setFormat("Cả lô  %v/%m")
+        self.total.setFormat("Batch  %v/%m")
         status.addWidget(self.current, 1)
         status.addWidget(self.total, 1)
-        self.status = QLabel("Chọn thư mục nguồn để bắt đầu.")
+        self.status = QLabel("Choose a source folder to get started.")
         layout.addWidget(self.status)
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
@@ -133,7 +143,7 @@ class MainWindow(QMainWindow):
         return button
 
     def _settings_panel(self):
-        panel = QGroupBox("Thư mục và xuất video")
+        panel = QGroupBox("Folders and Encoding")
         grid = QGridLayout(panel)
         for index, (name, label) in enumerate(FOLDERS.items()):
             row, column = divmod(index, 2)
@@ -142,7 +152,7 @@ class MainWindow(QMainWindow):
             field = self.folders[name] = QLineEdit(getattr(self.settings, name))
             field.editingFinished.connect(self.persist_settings)
             grid.addWidget(field, row, base + 1)
-            grid.addWidget(self._button("Chọn", lambda _, key=name: self.choose_folder(key)), row, base + 2)
+            grid.addWidget(self._button("Browse", lambda _, key=name: self.choose_folder(key)), row, base + 2)
 
         encoding = QHBoxLayout()
         self.encoder = QComboBox()
@@ -153,11 +163,12 @@ class MainWindow(QMainWindow):
         self.crf.setRange(0, 51)
         self.crf.setValue(self.settings.crf)
         self.bitrate = QLineEdit(self.settings.bitrate)
-        self.bitrate.setPlaceholderText("Ví dụ 9500k")
-        for item in (self.encoder, QLabel("CRF / CQ"), self.crf, QLabel("Bitrate tùy chọn"), self.bitrate):
+        self.bitrate.setPlaceholderText("e.g. 9500k")
+        for item in (self.encoder, QLabel("CRF / CQ"), self.crf, QLabel("Optional Bitrate"), self.bitrate):
             encoding.addWidget(item)
-        encoding.addWidget(self._button("Làm mới nguồn", self.refresh_sources))
-        grid.addLayout(encoding, 3, 0, 1, 6)
+        self.refresh_button = self._button("Refresh Sources", self.refresh_sources)
+        encoding.addWidget(self.refresh_button)
+        grid.addLayout(encoding, (len(FOLDERS) + 1) // 2, 0, 1, 6)
         self.encoder.currentIndexChanged.connect(self.persist_settings)
         self.crf.valueChanged.connect(self.persist_settings)
         self.bitrate.editingFinished.connect(self.persist_settings)
@@ -165,15 +176,18 @@ class MainWindow(QMainWindow):
 
     def choose_folder(self, name):
         field = self.folders[name]
-        selected = QFileDialog.getExistingDirectory(self, FOLDERS[name], field.text())
+        selected = QFileDialog.getExistingDirectory(
+            self, FOLDERS[name], field.text(),
+            QFileDialog.Option.ShowDirsOnly | QFileDialog.Option.DontUseNativeDialog,
+        )
         if not selected:
             return
         field.setText(selected)
-        used = {"audio": "used_audio", "images": "used_images"}.get(name)
-        if used and not self.folders[used].text():
-            self.folders[used].setText(str(Path(selected) / "Da_su_dung"))
+        source = next((kind for kind, fields in SOURCE_FIELDS.items() if name in fields), None)
+        if source:
+            self.set_used_folder_defaults()
         self.persist_settings()
-        if name in self.sources:
+        if source:
             self.refresh_sources()
         elif name == "ffmpeg_dir":
             self.refresh_sources()
@@ -188,54 +202,88 @@ class MainWindow(QMainWindow):
         try:
             self.settings.save()
         except OSError as error:
-            self.statusBar().showMessage(f"Không lưu được cài đặt: {error}", 8000)
+            self.statusBar().showMessage(f"Could not save settings: {error}", 8000)
+
+    def source_directories(self, kind):
+        return tuple(
+            value for name in SOURCE_FIELDS[kind]
+            if (value := self.folders[name].text().strip())
+        )
+
+    def set_used_folder_defaults(self):
+        for kind, field in USED_FIELDS.items():
+            directories = self.source_directories(kind)
+            destination = self.folders[field]
+            if directories and not destination.text().strip():
+                destination.setText(str(Path(directories[0]) / "Used"))
 
     def refresh_sources(self, preserve_report=False):
         if not preserve_report:
             self.last_batch_summary = ""
-        for kind in self.sources:
-            previous = self.scan_tasks.pop(kind, None)
+        ffmpeg_dir = self.folders["ffmpeg_dir"].text().strip()
+        for panel in self.sources:
+            previous = self.scan_tasks.pop(panel, None)
             if previous:
                 previous.cancelled.set()
-            self.scans[kind] += 1
-            directory = self.folders[kind].text().strip()
+            self.scans[panel] += 1
+            self.rows[panel] = []
+            directory = self.folders[panel].text().strip()
             if directory:
-                self.status.setText("Đang đọc thư mục nguồn…")
-                task = ScanSources(self.scans[kind], kind, directory, self.folders["ffmpeg_dir"].text().strip())
-                self.scan_tasks[kind] = task
+                task = ScanSources(self.scans[panel], panel, (directory,), ffmpeg_dir)
+                self.scan_tasks[panel] = task
                 task.signals.finished.connect(self.scan_finished)
                 self.scan_pool.start(task)
-            else:
-                self.rows[kind] = []
         self.update_sources()
 
-    def scan_finished(self, token, kind, rows, warnings):
-        if token != self.scans[kind]:
+    def scan_finished(self, token, panel, rows, warnings):
+        if token != self.scans[panel]:
             return
-        self.scan_tasks.pop(kind, None)
-        self.rows[kind] = rows
-        self.update_sources()
-        if self.worker is None:
-            self.status.setText(self.last_batch_summary or
-                                f"{len(self.rows['audio'])} audio · {len(self.rows['images'])} ảnh")
+        self.scan_tasks.pop(panel, None)
+        self.rows[panel] = rows
         if warnings:
             self.log.appendPlainText("\n".join(warnings))
-        if self.worker is None:
+        self.update_sources()
+        if self.worker is None and not self.scan_tasks:
             self.refresh_table()
 
     def update_sources(self, selected=None):
         others = [job for index, job in enumerate(self.jobs) if index != self.editing]
-        for kind, source in self.sources.items():
+        counts = {}
+        for kind, panels in SOURCE_FIELDS.items():
             occupied = {path for job in others for path in getattr(job, kind)}
-            active = source.paths if selected is None else selected.get(kind, ())
-            source.set_sources(self.rows[kind], occupied, [path for path in active if path not in occupied])
+            rows_by_panel = {}
+            available = set()
+            for panel in panels:
+                rows = [row for row in self.rows[panel] if row[0] not in available]
+                rows_by_panel[panel] = rows
+                available.update(path for path, _, _ in rows)
+            selection = self.selection[kind]
+            if selected is not None:
+                selection[:] = selected.get(kind, ())
+            selection[:] = [path for path in selection if path not in occupied and
+                            (path in available or self.scan_tasks or self.editing is not None)]
+            for index, panel in enumerate(panels):
+                rows = rows_by_panel[panel]
+                missing = ()
+                if index == 0 and self.editing is not None:
+                    missing = [path for path in selection if path not in available]
+                self.sources[panel].set_sources(rows, occupied, missing)
+                counts[panel] = len(rows)
+                state = "Scanning…" if panel in self.scan_tasks else f"{counts[panel]} {'file' if counts[panel] == 1 else 'files'}"
+                self.source_boxes[panel].setTitle(f"{SOURCE_TITLES[panel]} · {state}")
+        self.save_job.setEnabled(not self.scan_tasks)
+        if self.worker is None:
+            self.status.setText(self.last_batch_summary or (
+                "Scanning source folders…" if self.scan_tasks else
+                f"Audio 1: {counts['audio']} · Audio 2: {counts['audio_secondary']} · Images: {counts['images']}"
+            ))
 
     def _populate_choice(self, kind, selected=RANDOM):
         combo = self.choices[kind]
         combo.clear()
-        combo.addItem("Ngẫu nhiên", RANDOM)
+        combo.addItem("Random", RANDOM)
         if kind != "motion":
-            combo.addItem("Không", NONE)
+            combo.addItem("None", NONE)
         if self.library:
             for entry in self.library.entries(kind):
                 combo.addItem(entry.title, entry.id)
@@ -258,13 +306,13 @@ class MainWindow(QMainWindow):
 
     def add_job(self):
         job = VideoJob(
-            tuple(self.sources["audio"].paths), tuple(self.sources["images"].paths),
+            tuple(self.selection["audio"]), tuple(self.selection["images"]),
             **{kind: combo.currentData() for kind, combo in self.choices.items()},
         )
         try:
             job.validate(other for index, other in enumerate(self.jobs) if index != self.editing)
         except ValueError as error:
-            QMessageBox.warning(self, "Kiểm tra video", str(error))
+            QMessageBox.warning(self, "Invalid Video", str(error))
             return
         if self.editing is None:
             self.jobs.append(job)
@@ -279,13 +327,13 @@ class MainWindow(QMainWindow):
         if not 0 <= index < len(self.jobs):
             return
         job = self.jobs[index]
-        if self.states.get(job) == "Thành công":
+        if self.states.get(job) == "Completed":
             return
         self.editing = index
         self.update_sources({"audio": job.audio, "images": job.images})
         for kind in self.choices:
             self._populate_choice(kind, getattr(job, kind))
-        self.save_job.setText("Lưu video")
+        self.save_job.setText("Save Video")
         self.cancel_edit.setEnabled(True)
 
     def reset_form(self):
@@ -293,7 +341,7 @@ class MainWindow(QMainWindow):
         self.update_sources({})
         for kind in self.choices:
             self._populate_choice(kind)
-        self.save_job.setText("Thêm video")
+        self.save_job.setText("Add Video")
         self.cancel_edit.setEnabled(False)
 
     def remove_job(self):
@@ -304,7 +352,7 @@ class MainWindow(QMainWindow):
             self.refresh_table()
 
     def refresh_table(self):
-        durations = {path: seconds for path, seconds, _ in self.rows["audio"]}
+        durations = {path: seconds for panel in SOURCE_FIELDS["audio"] for path, seconds, _ in self.rows[panel]}
         self.table.setRowCount(len(self.jobs))
         for index, job in enumerate(self.jobs):
             seconds = [durations.get(path) for path in job.audio]
@@ -315,7 +363,7 @@ class MainWindow(QMainWindow):
                 item = combo.findData(value)
                 choices.append(combo.itemText(item) if item >= 0 else value)
             row = (index + 1, job.name, len(job.audio), duration, len(job.images), " / ".join(choices),
-                   self.states.get(job, "Chờ"))
+                   self.states.get(job, "Pending"))
             for column, value in enumerate(row):
                 self.table.setItem(index, column, QTableWidgetItem(str(value)))
 
@@ -328,28 +376,26 @@ class MainWindow(QMainWindow):
         from video_automation.render_worker import RenderWorker
 
         if self.worker or self.library is None:
-            self.status.setText("Đang tải thư viện hiệu ứng.")
+            self.status.setText("Loading the effect library.")
             return
         self.active = [(index, job) for index, job in enumerate(self.jobs)
-                       if self.states.get(job) != "Thành công"]
+                       if self.states.get(job) != "Completed"]
         if not self.active:
-            self.status.setText("Thêm video vào hàng đợi trước khi render.")
+            self.status.setText("Add a video to the queue before starting.")
             return
         if not self.folders["output"].text().strip():
-            self.status.setText("Hãy chọn thư mục Output.")
+            self.status.setText("Choose an output folder.")
             return
-        for used, source in (("used_audio", "audio"), ("used_images", "images")):
-            if not self.folders[used].text().strip() and self.folders[source].text().strip():
-                self.folders[used].setText(str(Path(self.folders[source].text()) / "Da_su_dung"))
+        self.set_used_folder_defaults()
         self.persist_settings()
 
         for _, job in self.active:
-            self.states[job] = "Chưa chạy"
+            self.states[job] = "Not Started"
         self.refresh_table()
         self.total.setRange(0, len(self.active))
         self.total.setValue(0)
         self.current.setValue(0)
-        self.status.setText("Đang kiểm tra lô…")
+        self.status.setText("Checking the batch…")
         self.batch_positions = {index: position for position, (index, _) in enumerate(self.active, 1)}
         self.worker = RenderWorker(self.active, replace(self.settings), self.library, self)
         self.worker.progress_changed.connect(self.render_progress)
@@ -368,7 +414,7 @@ class MainWindow(QMainWindow):
         position = self.batch_positions[index]
         self.status.setText(f"{position}/{len(self.active)} · {self.jobs[index].name} · {message}")
         self.current.setValue(value)
-        self.table.setItem(index, 6, QTableWidgetItem("Đang render" if value else "Kiểm tra"))
+        self.table.setItem(index, 6, QTableWidgetItem("Rendering" if value else "Checking"))
         if value == 0:
             self.log.appendPlainText(f"{self.jobs[index].name}: {message}")
 
@@ -376,7 +422,7 @@ class MainWindow(QMainWindow):
         self.states[self.jobs[report.index]] = report.status
         self.table.setItem(report.index, 6, QTableWidgetItem(report.status))
         self.total.setValue(self.total.value() + 1)
-        summary = f"{report.status} · {report.name} · {report.elapsed:.1f} giây"
+        summary = f"{report.status} · {report.name} · {report.elapsed:.1f} s"
         if report.output:
             summary += f" → {report.output.name} · {time_label(report.duration)}"
         for detail in (report.effects, report.error, *report.warnings, f"Log: {report.log}"):
@@ -386,11 +432,11 @@ class MainWindow(QMainWindow):
 
     def batch_finished(self, reports, error):
         if error:
-            self.log.appendPlainText(f"Không thể chạy lô: {error}")
+            self.log.appendPlainText(f"Could not run the batch: {error}")
         counts = {status: sum(item.status == status for item in reports)
-                  for status in ("Thành công", "Lỗi", "Đã hủy")}
-        summary = (f"{counts['Thành công']} thành công · {counts['Lỗi']} lỗi · "
-                   f"{counts['Đã hủy']} đã hủy · {len(self.active) - len(reports)} chưa chạy")
+                  for status in ("Completed", "Failed", "Canceled")}
+        summary = (f"{counts['Completed']} completed · {counts['Failed']} failed · "
+                   f"{counts['Canceled']} canceled · {len(self.active) - len(reports)} not started")
         self.status.setText(summary)
         self.log.appendPlainText(summary)
         self.last_batch_summary = summary
@@ -410,12 +456,12 @@ class MainWindow(QMainWindow):
     def stop_render(self):
         if self.worker:
             self.stop.setEnabled(False)
-            self.status.setText("Đang dừng…")
+            self.status.setText("Stopping…")
             self.worker.cancel()
 
     def closeEvent(self, event):
         if self.worker and self.worker.isRunning():
-            answer = QMessageBox.question(self, "Dừng render", "Dừng lô đang chạy và đóng ứng dụng?")
+            answer = QMessageBox.question(self, "Stop Rendering", "Stop the current batch and close VideoAutomation?")
             if answer != QMessageBox.StandardButton.Yes:
                 event.ignore()
                 return
@@ -431,6 +477,7 @@ class MainWindow(QMainWindow):
 
 
 def main():
+    QLocale.setDefault(QLocale("en_US"))
     app = QApplication(sys.argv)
     window = MainWindow()
     window.show()

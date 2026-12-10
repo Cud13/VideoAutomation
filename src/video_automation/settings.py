@@ -21,6 +21,7 @@ class Settings:
     encoder: str = "libx264"
     crf: int = 18
     bitrate: str = ""
+    audio_secondary: str = ""
 
     @classmethod
     def load(cls, path: Path | None = None):

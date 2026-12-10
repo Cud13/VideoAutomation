@@ -20,7 +20,7 @@ class RenderProcess:
 
     def check(self):
         if self.event.is_set():
-            raise Cancelled("Đã hủy render.")
+            raise Cancelled("Rendering canceled.")
 
     def cancel(self):
         with self.lock:
@@ -86,7 +86,7 @@ class RenderProcess:
             with log.open("rb") as errors:
                 errors.seek(max(start_offset, log.stat().st_size - 8192))
                 message = errors.read().decode("utf-8", errors="replace").strip()
-            raise RuntimeError(f"{stage}: {message or f'FFmpeg lỗi {process.returncode}'}")
+            raise RuntimeError(f"{stage}: {message or f'FFmpeg exited with code {process.returncode}'}")
         return "".join(output)
 
     def probe(self, tool, path, entries, log, stream=None, count=False):
@@ -95,5 +95,5 @@ class RenderProcess:
             command.extend(("-select_streams", stream))
         if count:
             command.append("-count_packets")
-        return json.loads(self.run([*command, "-i", path], log, f"Kiểm tra {path.name}",
+        return json.loads(self.run([*command, "-i", path], log, f"Probing {path.name}",
                                    timeout=None if count else 30))

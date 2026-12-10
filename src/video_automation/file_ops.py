@@ -11,7 +11,7 @@ def write_concat(path: Path, entries):
     for source, seconds in entries:
         name = source.resolve().as_posix().replace("'", "'\\''")
         if "\n" in name or "\r" in name:
-            raise ValueError("Tên file concat chứa ký tự xuống dòng.")
+            raise ValueError("A file name contains a newline and cannot be added to the concat list.")
         lines.append(f"file '{name}'")
         if seconds is not None:
             lines.append(f"duration {seconds:.6f}")
@@ -32,13 +32,13 @@ def publish(source: Path, folder: Path, filename: str) -> Path:
             return dest
         except FileExistsError:
             continue
-    raise FileExistsError(f"Quá nhiều file trùng tên: {filename}")
+    raise FileExistsError(f"Too many files with the same name: {filename}")
 
 
 def move_used(source: Path, dest: Path) -> Path:
     dest.mkdir(parents=True, exist_ok=True)
     if source.parent.resolve() == dest.resolve():
-        raise ValueError(f"Thư mục file đã dùng trùng thư mục nguồn: {source}")
+        raise ValueError(f"The used-files folder is the same as the source folder: {source}")
     try:
         return publish(source, dest, source.name)
     except OSError as error:

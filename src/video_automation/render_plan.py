@@ -26,7 +26,7 @@ class Segment:
 
 def plan_segments(total_frames: int, images: int, loop: int) -> list[Segment]:
     if loop <= 0 or not 0 < images <= total_frames:
-        raise ValueError("Cần ít nhất một khung hình cho mỗi ảnh.")
+        raise ValueError("Each image needs at least one video frame.")
     base, remainder = divmod(total_frames, images)
     segments = []
     for index in range(images):
@@ -38,7 +38,7 @@ def plan_segments(total_frames: int, images: int, loop: int) -> list[Segment]:
 
 def choose_loop(layer_frames: list[int]) -> tuple[int, bool]:
     if any(value <= 0 for value in layer_frames):
-        raise ValueError("Thời lượng hiệu ứng không hợp lệ.")
+        raise ValueError("Invalid effect duration.")
     period = lcm(GOP, *layer_frames)
     loop = ceil(Fraction(MIN_LOOP, period)) * period
     if loop > MAX_LOOP:

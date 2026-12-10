@@ -33,7 +33,7 @@ def load_layer(row, root, tools):
     blend = row.get("blend", "screen")
     opacity = float(row.get("opacity", 1.0))
     if blend not in BLENDS or not math.isfinite(opacity) or not 0 <= opacity <= 1:
-        raise ValueError("chế độ ghép hoặc độ mờ không hợp lệ")
+        raise ValueError("invalid blend mode or opacity")
     if not path.is_file():
         raise FileNotFoundError(path)
     data = probe(
@@ -42,20 +42,20 @@ def load_layer(row, root, tools):
     )
     video = data["streams"][0]
     if (video["width"], video["height"]) != (WIDTH, HEIGHT):
-        raise ValueError(f"cần {WIDTH}×{HEIGHT}, nhận {video['width']}×{video['height']}")
+        raise ValueError(f"expected {WIDTH}×{HEIGHT}, got {video['width']}×{video['height']}")
     if any(Fraction(video[key]) != FPS for key in ("avg_frame_rate", "r_frame_rate")):
-        raise ValueError(f"cần {FPS} fps")
+        raise ValueError(f"expected {FPS} fps")
     duration = Fraction(video.get("duration", data["format"].get("duration", "0")))
     frames = int(video["nb_frames"]) if video.get("nb_frames", "N/A") != "N/A" else round(duration * FPS)
     declared = Fraction(str(row.get("seconds", duration)))
     if frames <= 0 or abs(declared * FPS - frames) > 1:
-        raise ValueError("thời lượng trong manifest không khớp file")
+        raise ValueError("manifest duration does not match the file")
     return Layer(path, frames, blend, opacity)
 
 
 def load_motion(row, _root, _tools):
     if row["id"] not in MOTION_OPTIONS:
-        raise ValueError("chuyển động chưa được đăng ký")
+        raise ValueError("unknown motion preset")
     return None
 
 
@@ -78,16 +78,16 @@ class EffectLibrary:
             value = getattr(job, kind)
             options = self.entries(kind)
             if value == NONE and kind != "motion":
-                labels.append(f"{kind}=Không")
+                labels.append(f"{kind}=None")
                 continue
             if value == RANDOM:
                 if not options:
-                    raise ValueError(f"Không có {kind} hợp lệ cho lựa chọn Ngẫu nhiên.")
+                    raise ValueError(f"No valid {kind} options available for Random.")
                 effect = rng.choice(options)
             else:
                 effect = next((entry for entry in options if entry.id == value), None)
                 if effect is None:
-                    raise ValueError(f"Hiệu ứng không có trong thư viện: {value}")
+                    raise ValueError(f"Effect not found in the library: {value}")
             labels.append(f"{kind}={effect.title}")
             if kind == "motion":
                 motion = effect.id
@@ -101,9 +101,9 @@ def load_library(tools, manifest=DEFAULT_MANIFEST, root=PROJECT_ROOT):
     try:
         rows = json.loads(manifest.read_text(encoding="utf-8"))["effects"]
         if not isinstance(rows, list):
-            raise ValueError("effects phải là danh sách")
+            raise ValueError("effects must be a list")
     except (OSError, TypeError, KeyError, ValueError) as error:
-        return EffectLibrary(), [f"Không đọc được thư viện hiệu ứng: {error}"]
+        return EffectLibrary(), [f"Could not load the effect library: {error}"]
     seen = set()
     for row in rows:
         try:
@@ -111,15 +111,15 @@ def load_library(tools, manifest=DEFAULT_MANIFEST, root=PROJECT_ROOT):
                 continue
             id_, kind, title = row["id"], row["type"], row["title"]
             if not all(isinstance(value, str) and value.strip() for value in (id_, kind, title)):
-                raise ValueError("id, type và title phải là chuỗi có nội dung")
+                raise ValueError("id, type and title must be non-empty strings")
             if id_ in {NONE, RANDOM} or (kind, id_) in seen:
-                raise ValueError(f"id trùng hoặc dành riêng: {id_}")
+                raise ValueError(f"duplicate or reserved ID: {id_}")
             layer = VALIDATORS[kind](row, root, tools)
             effects.append(Effect(id_, kind, title, layer))
             seen.add((kind, id_))
         except (AttributeError, IndexError, KeyError, OSError, TypeError, ValueError, RuntimeError, ZeroDivisionError, TimeoutExpired) as error:
             label = row.get("id", "?") if isinstance(row, dict) else "?"
-            warnings.append(f"Bỏ hiệu ứng {label}: {error}")
+            warnings.append(f"Skipping effect {label}: {error}")
     return EffectLibrary(effects), warnings
 
 

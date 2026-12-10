@@ -22,7 +22,7 @@ class VideoJob:
 
     def validate(self, others=()) -> None:
         if not self.audio or not self.images:
-            raise ValueError("Mỗi video cần ít nhất một audio và một ảnh.")
+            raise ValueError("Each video requires at least one audio file and one image.")
         self._validate_files(self.audio, others, "audio")
         self._validate_files(self.images, others, "images")
 
@@ -32,5 +32,5 @@ class VideoJob:
         for path in paths:
             resolved = path.resolve()
             if resolved in used:
-                raise ValueError(f"File đã được chọn: {path.name}")
+                raise ValueError(f"File already selected: {path.name}")
             used.add(resolved)

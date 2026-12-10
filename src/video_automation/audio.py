@@ -23,7 +23,7 @@ class AudioInfo:
 
     def describe(self):
         return (f"{self.path.name}: {self.codec} {self.profile}, {self.rate} Hz, "
-                f"{self.layout or str(self.channels) + ' kênh'}, time base {self.time_base}")
+                f"{self.layout or str(self.channels) + ' channels'}, time base {self.time_base}")
 
 
 def inspect_audio(runner, tools, path, log) -> AudioInfo:
@@ -38,9 +38,9 @@ def inspect_audio(runner, tools, path, log) -> AudioInfo:
         info = AudioInfo(path, item["codec_name"], item.get("profile", ""), int(item["sample_rate"]),
                          item["channels"], item.get("channel_layout", ""), item["time_base"], duration)
     except (KeyError, IndexError, TypeError, ValueError, ZeroDivisionError) as error:
-        raise ValueError(f"Không đọc được thông số audio: {path.name}") from error
+        raise ValueError(f"Could not read audio properties: {path.name}") from error
     if duration <= 0 or info.codec not in {"aac", "mp3"}:
-        raise ValueError(f"Audio không hỗ trợ hoặc thời lượng sai: {info.describe()}")
+        raise ValueError(f"Unsupported audio format or invalid duration: {info.describe()}")
     return info
 
 
@@ -48,7 +48,7 @@ def validate_group(infos: list[AudioInfo]) -> None:
     first = infos[0]
     mismatched = [item for item in infos[1:] if item.signature != first.signature]
     if mismatched:
-        raise ValueError("Audio không tương thích để ghép copy. " +
+        raise ValueError("Audio files cannot be joined with stream copy. " +
                          " | ".join(item.describe() for item in (first, *mismatched)))
 
 

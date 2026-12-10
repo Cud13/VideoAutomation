@@ -56,7 +56,7 @@ class TestSettings(unittest.TestCase):
     def test_settings_round_trip_and_corruption(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "settings.json"
-            options = Settings(audio="Nguồn chọn", crf=21, encoder="h264_nvenc")
+            options = Settings(audio="Nguồn chọn", audio_secondary="Nguồn 2", crf=21, encoder="h264_nvenc")
             options.save(path)
             self.assertEqual(Settings.load(path), options)
             path.write_text("{broken", encoding="utf-8")
