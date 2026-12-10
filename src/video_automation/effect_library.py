@@ -32,8 +32,14 @@ def load_layer(row, root, tools):
     path = (root / row["path"]).resolve()
     blend = row.get("blend", "screen")
     opacity = float(row.get("opacity", 1.0))
+    contrast = float(row.get("contrast", 0.0))
+    color_strength = float(row.get("color_strength", 0.0))
     if blend not in BLENDS or not math.isfinite(opacity) or not 0 <= opacity <= 1:
         raise ValueError("invalid blend mode or opacity")
+    if not math.isfinite(contrast) or not 0 <= contrast <= 1:
+        raise ValueError("contrast must be between 0 and 1")
+    if not math.isfinite(color_strength) or not 0 <= color_strength <= 1:
+        raise ValueError("color strength must be between 0 and 1")
     if not path.is_file():
         raise FileNotFoundError(path)
     data = probe(
@@ -50,7 +56,7 @@ def load_layer(row, root, tools):
     declared = Fraction(str(row.get("seconds", duration)))
     if frames <= 0 or abs(declared * FPS - frames) > 1:
         raise ValueError("manifest duration does not match the file")
-    return Layer(path, frames, blend, opacity)
+    return Layer(path, frames, blend, opacity, contrast, color_strength)
 
 
 def load_motion(row, _root, _tools):

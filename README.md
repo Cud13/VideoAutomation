@@ -30,7 +30,7 @@ Video xuất H.264 High, 1920×1080, 30 fps. Mặc định là CPU x264, CRF 18.
 
 Video layer cần là MP4 1920×1080, 30 fps. Dùng nền đen với chế độ `screen`. Căn sticker trực tiếp trong asset. Sticker sóng có trục giữa cách đáy 130 px. Để tránh giật, tạo clip có chu kỳ khớp giữa cuối và đầu.
 
-Đặt MP4 vào `assets/overlays` hoặc `assets/stickers`. Thêm mục vào mảng `effects` trong `config/effects.json` với `id`, `title`, `type`, `path` và `seconds`. Có thể chỉ định `blend`, `opacity` từ 0 đến 1 và `enabled`. Bấm **Reload Effects** để kiểm tra và nạp lại. Log giao diện ghi lý do khi một asset bị bỏ qua.
+Đặt MP4 vào `assets/overlays` hoặc `assets/stickers`. Thêm mục vào mảng `effects` trong `config/effects.json` với `id`, `title`, `type`, `path` và `seconds`. Có thể chỉ định `blend`, `opacity` từ 0 đến 1 và `enabled`. Overlay dùng `screen` có thể đặt thêm `contrast` và `color_strength` từ 0 đến 1 để làm rõ viền và màu trên nền sáng. Bấm **Reload Effects** để kiểm tra và nạp lại. Log giao diện ghi lý do khi một asset bị bỏ qua.
 
 Có thể tạo lại bộ asset đi kèm từ source.
 

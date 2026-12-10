@@ -26,14 +26,62 @@ class Layer:
     frames: int
     mode: str = "screen"
     opacity: float = 1.0
+    contrast: float = 0.0
+
+    color_strength: float = 0.0
 
     def filters(self, index, start):
         offset = start % self.frames
-        return [
-            f"[{index}:v:0]trim=start_frame={offset},setpts=N/{FPS}/TB,format=gbrp[layer{index}]",
-            f"[base{index - 1}][layer{index}]blend=all_mode={self.mode}"
-            f":all_opacity={self.opacity}:shortest=1[base{index}]",
-        ]
+        media = f"[{index}:v:0]trim=start_frame={offset},setpts=N/{FPS}/TB,"
+        base = f"base{index - 1}"
+        light = f"layer{index}"
+        output = f"base{index}"
+        screen = self.mode == "screen" and self.opacity > 0
+        shadow_strength = self.contrast * self.opacity if screen else 0
+        color_strength = self.color_strength * self.opacity if screen else 0
+        filters = []
+        if shadow_strength or color_strength:
+            filters.extend([
+                f"{media}split[light{index}][matte_src{index}]",
+                f"[matte_src{index}]scale={WIDTH // 2}:{HEIGHT // 2}:flags=area,format=gray[matte{index}]",
+            ])
+            media = f"[light{index}]"
+        matte = f"matte{index}"
+        shadow = color = matte
+        if shadow_strength and color_strength:
+            shadow, color = f"shadow_src{index}", f"color_src{index}"
+            filters.append(f"[{matte}]split[{shadow}][{color}]")
+
+        if shadow_strength:
+            # Screen approaches white on bright backgrounds. Keep a soft edge
+            # in the areas where the overlay contains light.
+            filters.extend([
+                f"[{shadow}]lut=y='clip((val-12)*2,0,255)',dilation,boxblur=1:1,negate,"
+                f"scale={WIDTH}:{HEIGHT}:flags=bilinear,format=gbrp[shadow{index}]",
+                f"[{base}][shadow{index}]blend=all_mode=multiply:"
+                f"all_opacity={shadow_strength:.4f}:shortest=1[under{index}]",
+            ])
+            base = f"under{index}"
+
+        if color_strength:
+            # Add a little of the effect's own color where it has visible pixels.
+            # Screen alone tends to wash out that color over near-white backgrounds.
+            tone = ":".join(f"{channel}='clip(val*1.6+36,0,255)'" for channel in "rgb")
+            filters.extend([
+                f"{media}format=gbrp,split[{light}][tone_src{index}]",
+                f"[tone_src{index}]lutrgb={tone}[tone{index}]",
+                f"[{color}]lut=y='clip((val-12)*2.8,0,255)*{color_strength:.4f}',"
+                f"scale={WIDTH}:{HEIGHT}:flags=bilinear,format=gbrp[coverage{index}]",
+                f"[{base}][{light}]blend=all_mode={self.mode}:"
+                f"all_opacity={self.opacity}:shortest=1[screened{index}]",
+                f"[screened{index}][tone{index}][coverage{index}]maskedmerge[{output}]",
+            ])
+        else:
+            filters.extend([
+                f"{media}format=gbrp[{light}]",
+                f"[{base}][{light}]blend=all_mode={self.mode}:all_opacity={self.opacity}:shortest=1[{output}]",
+            ])
+        return filters
 
 
 @dataclass(frozen=True)
