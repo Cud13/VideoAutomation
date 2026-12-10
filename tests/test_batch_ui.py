@@ -141,3 +141,55 @@ class TestBatchUI(unittest.TestCase):
                 window.scan_pool.waitForDone()
                 window.close()
                 self.app.processEvents()
+
+    def test_sort_by_length_is_independent_and_keeps_audio_selection_order(self):
+        with TemporaryDirectory() as directory, patch("video_automation.main.Settings.save"):
+            root = Path(directory)
+            first, second = root / "first", root / "second"
+            first.mkdir()
+            second.mkdir()
+            long_track = first / "A long.m4a"
+            short_track = first / "Z short.m4a"
+            for path, seconds in ((long_track, 0.8), (short_track, 0.3)):
+                result = run_hidden([
+                    self.tools.ffmpeg, "-v", "error", "-f", "lavfi", "-i", f"sine=d={seconds}",
+                    "-c:a", "aac", path,
+                ], capture_output=True, timeout=20)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                (second / path.name).write_bytes(path.read_bytes())
+            settings = Settings(audio=str(first), audio_secondary=str(second))
+            window = MainWindow(settings)
+            window.show()
+
+            def filenames(panel):
+                files = window.sources[panel]
+                return [files.item(i).data(Qt.ItemDataRole.UserRole).name for i in range(files.count())]
+
+            def sort(panel, order):
+                combo = window.audio_sorts[panel]
+                combo.setCurrentIndex(combo.findData(order))
+
+            expected = (second / short_track.name, long_track)
+            try:
+                self.wait_for(lambda: not window.scan_tasks)
+                self.assertEqual(filenames("audio"), [long_track.name, short_track.name])
+                self.assertEqual(filenames("audio_secondary"), [long_track.name, short_track.name])
+                window.sources["audio_secondary"].item(1).setCheckState(Qt.CheckState.Checked)
+                window.sources["audio"].item(0).setCheckState(Qt.CheckState.Checked)
+                sort("audio", "shortest")
+                self.assertEqual(filenames("audio"), [short_track.name, long_track.name])
+                self.assertEqual(filenames("audio_secondary"), [long_track.name, short_track.name])
+                sort("audio_secondary", "shortest")
+                sort("audio", "longest")
+                window.refresh_button.click()
+                self.wait_for(lambda: not window.scan_tasks)
+                self.assertEqual(filenames("audio"), [long_track.name, short_track.name])
+                self.assertEqual(filenames("audio_secondary"), [short_track.name, long_track.name])
+                self.assertEqual(tuple(window.selection["audio"]), expected)
+                self.assertEqual(window.sources["audio"].item(0).checkState(), Qt.CheckState.Checked)
+                self.assertEqual(window.sources["audio_secondary"].item(0).checkState(), Qt.CheckState.Checked)
+                self.assertEqual((settings.audio_sort, settings.audio_secondary_sort), ("longest", "shortest"))
+            finally:
+                window.scan_pool.waitForDone()
+                window.close()
+                self.app.processEvents()

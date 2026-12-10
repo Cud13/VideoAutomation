@@ -44,6 +44,7 @@ class MainWindow(QMainWindow):
         self.rows = {panel: [] for panel in SOURCE_TITLES}
         self.sources = {}
         self.source_boxes = {}
+        self.audio_sorts = {}
         self.selection = {kind: [] for kind in SOURCE_FIELDS}
         self.folders = {}
         self.scans = {panel: 0 for panel in SOURCE_TITLES}
@@ -74,6 +75,8 @@ class MainWindow(QMainWindow):
             for key in panels:
                 box = self.source_boxes[key] = QGroupBox(SOURCE_TITLES[key])
                 panel = QVBoxLayout(box)
+                if kind == "audio":
+                    panel.addLayout(self._audio_sort_control(key))
                 source = self.sources[key] = OrderedSources(self.selection[kind])
                 panel.addWidget(source)
                 sources.addWidget(box, 2 if kind == "audio" else 1)
@@ -174,6 +177,22 @@ class MainWindow(QMainWindow):
         self.bitrate.editingFinished.connect(self.persist_settings)
         return panel
 
+    def _audio_sort_control(self, panel):
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Sort by"))
+        combo = self.audio_sorts[panel] = QComboBox()
+        for label, value in (("Name", "name"), ("Length: Shortest First", "shortest"),
+                             ("Length: Longest First", "longest")):
+            combo.addItem(label, value)
+        combo.setCurrentIndex(max(0, combo.findData(getattr(self.settings, f"{panel}_sort"))))
+        combo.currentIndexChanged.connect(self._audio_sort_changed)
+        row.addWidget(combo, 1)
+        return row
+
+    def _audio_sort_changed(self):
+        self.update_sources()
+        self.persist_settings()
+
     def choose_folder(self, name):
         field = self.folders[name]
         selected = QFileDialog.getExistingDirectory(
@@ -196,6 +215,8 @@ class MainWindow(QMainWindow):
     def persist_settings(self, *_):
         for name, field in self.folders.items():
             setattr(self.settings, name, field.text().strip())
+        for panel, combo in self.audio_sorts.items():
+            setattr(self.settings, f"{panel}_sort", combo.currentData())
         self.settings.encoder = self.encoder.currentData()
         self.settings.crf = self.crf.value()
         self.settings.bitrate = self.bitrate.text().strip()
@@ -264,6 +285,10 @@ class MainWindow(QMainWindow):
                             (path in available or self.scan_tasks or self.editing is not None)]
             for index, panel in enumerate(panels):
                 rows = rows_by_panel[panel]
+                if kind == "audio":
+                    order = self.audio_sorts[panel].currentData()
+                    if order != "name":
+                        rows = sorted(rows, key=lambda row: row[1], reverse=order == "longest")
                 missing = ()
                 if index == 0 and self.editing is not None:
                     missing = [path for path in selection if path not in available]

@@ -16,7 +16,7 @@ Chọn thư mục chứa cả `ffmpeg.exe` và `ffprobe.exe` nếu app chưa tì
 
 ## Tạo lô video
 
-1. Chọn **Audio Source 1** và thư mục ảnh. Nếu cần ghép audio từ hai thư mục, chọn thêm **Audio Source 2**. File hiện trong hai khung **Audio 1** và **Audio 2**. Tích theo thứ tự muốn ghép, kể cả khi chuyển qua lại giữa hai khung. Bấm **Refresh Sources** sau khi thêm hoặc xóa file trong các thư mục.
+1. Chọn **Audio Source 1** và thư mục ảnh. Nếu cần ghép audio từ hai thư mục, chọn thêm **Audio Source 2**. File hiện trong hai khung **Audio 1** và **Audio 2**. Tích theo thứ tự muốn ghép, kể cả khi chuyển qua lại giữa hai khung. Dùng **Sort by** riêng ở từng khung để sắp xếp theo tên hoặc theo thời lượng. Bấm **Refresh Sources** sau khi thêm hoặc xóa file trong các thư mục.
 2. Chọn hiệu ứng hoặc dùng **Random** rồi bấm **Add Video**. Dùng **Edit Video** để đổi file hoặc hiệu ứng. Thứ tự tích quyết định thứ tự ghép audio và hiển thị ảnh.
 3. Chọn Output và hai thư mục đã dùng. Mặc định, app gợi ý thư mục `Used` trong nguồn ảnh và nguồn audio đầu tiên có đường dẫn. Audio từ cả hai nguồn dùng chung đích **Used Audio**.
 4. Bấm **Start**. App render lần lượt, báo lý do nếu một video lỗi và tiếp tục với video còn lại. Dùng **Stop** để hủy video đang chạy và dừng lô.

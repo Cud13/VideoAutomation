@@ -22,6 +22,8 @@ class Settings:
     crf: int = 18
     bitrate: str = ""
     audio_secondary: str = ""
+    audio_sort: str = "name"
+    audio_secondary_sort: str = "name"
 
     @classmethod
     def load(cls, path: Path | None = None):
