@@ -1,14 +1,21 @@
 """Source lists and background media discovery for the job editor."""
+from collections import OrderedDict
 from pathlib import Path
 from subprocess import TimeoutExpired
-from threading import Event
+from threading import Event, Lock
 
-from PySide6.QtCore import QObject, QRunnable, Qt, Signal
-from PySide6.QtGui import QIcon, QImage, QImageReader, QPixmap
-from PySide6.QtWidgets import QListWidget, QListWidgetItem, QAbstractItemView
+from PySide6.QtCore import QEvent, QObject, QPointF, QRunnable, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QImageReader, QPainter, QPainterPath, QPen
+from PySide6.QtWidgets import QAbstractItemView, QListView, QListWidget, QListWidgetItem, QStyle, QStyledItemDelegate
 
 from .ffmpeg_service import find_tools, probe
 from .jobs import AUDIO_EXTENSIONS, IMAGE_EXTENSIONS
+from .ui_style import ACCENT, ACCENT_SOFT, INK, LINE, MUTED, SELECTED_LINE, SOFT, SURFACE
+
+
+PATH_ROLE = Qt.ItemDataRole.UserRole
+DURATION_ROLE = PATH_ROLE + 1
+PHOTO_ROLE = PATH_ROLE + 2
 
 
 def time_label(seconds: float) -> str:
@@ -17,13 +24,124 @@ def time_label(seconds: float) -> str:
     return f"{hours}:{mins:02}:{secs:02}"
 
 
+class MediaDelegate(QStyledItemDelegate):
+    def __init__(self, gallery, parent):
+        super().__init__(parent)
+        self.gallery = gallery
+
+    def sizeHint(self, option, index):
+        if self.gallery:
+            return self.parent().gridSize()
+        return QSize(100, 31)
+
+    @staticmethod
+    def _checked(index):
+        return Qt.CheckState(index.data(Qt.ItemDataRole.CheckStateRole)) == Qt.CheckState.Checked
+
+    def editorEvent(self, event, model, option, index):
+        if not index.flags() & Qt.ItemFlag.ItemIsEnabled:
+            return False
+        click = (event.type() == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.LeftButton
+                 and option.rect.contains(event.position().toPoint()))
+        keyboard = event.type() == QEvent.Type.KeyPress and event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Select)
+        if not (click or keyboard):
+            return False
+        value = Qt.CheckState.Unchecked if self._checked(index) else Qt.CheckState.Checked
+        return model.setData(index, value.value, Qt.ItemDataRole.CheckStateRole)
+
+    @staticmethod
+    def _checkbox(painter, left, top, checked, enabled):
+        outer = QRectF(left, top, 14, 14)
+        painter.setPen(QColor(ACCENT if checked else "#a8b8ce" if enabled else LINE))
+        painter.setBrush(QColor(ACCENT if checked else SURFACE if enabled else SOFT))
+        painter.drawRoundedRect(outer, 3, 3)
+        if checked:
+            painter.setPen(QPen(QColor(SURFACE), 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            painter.drawLine(QPointF(left + 3.6, top + 7.1), QPointF(left + 6.2, top + 9.6))
+            painter.drawLine(QPointF(left + 6.2, top + 9.6), QPointF(left + 10.6, top + 4.6))
+
+    def paint(self, painter, option, index):
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        enabled = bool(index.flags() & Qt.ItemFlag.ItemIsEnabled)
+        checked = self._checked(index)
+        focus = bool(option.state & QStyle.StateFlag.State_HasFocus)
+        path = index.data(PATH_ROLE)
+        rect = QRectF(option.rect).adjusted(4, 3, -4, -3) if self.gallery else QRectF(option.rect).adjusted(0, 1, -1, -1)
+        painter.setPen(QColor(ACCENT if focus else SELECTED_LINE if checked else LINE))
+        painter.setBrush(QColor(ACCENT_SOFT if checked else SOFT if self.gallery else SURFACE))
+        painter.drawRoundedRect(rect, 7 if self.gallery else 5, 7 if self.gallery else 5)
+        if self.gallery:
+            self._paint_photo(painter, rect, index.data(PHOTO_ROLE), path, checked, enabled)
+        else:
+            self._paint_audio(painter, rect, index.data(DURATION_ROLE), path, checked, enabled)
+        painter.restore()
+
+    def _paint_audio(self, painter, rect, duration, path, checked, enabled):
+        self._checkbox(painter, rect.left() + 7, rect.center().y() - 7, checked, enabled)
+        font = painter.font()
+        font.setBold(checked)
+        painter.setFont(font)
+        painter.setPen(QColor(INK if enabled else MUTED))
+        label = rect.adjusted(29, 0, -81, 0)
+        name = painter.fontMetrics().elidedText(path.name, Qt.TextElideMode.ElideMiddle, max(0, int(label.width())))
+        painter.drawText(label, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, name)
+        status = "Queued" if not enabled else time_label(duration) if duration is not None else "—"
+        painter.setPen(QColor(MUTED))
+        painter.drawText(rect.adjusted(0, 0, -8, 0), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, status)
+
+    def _paint_photo(self, painter, rect, image, path, checked, enabled):
+        preview = rect.adjusted(1, 1, -1, -26)
+        if image is not None and not image.isNull():
+            painter.save()
+            clipping = QPainterPath()
+            clipping.addRoundedRect(preview, 6, 6)
+            painter.setClipPath(clipping)
+            source = QRectF(image.rect())
+            scale = max(preview.width() / source.width(), preview.height() / source.height())
+            width, height = preview.width() / scale, preview.height() / scale
+            source = QRectF((source.width() - width) / 2, (source.height() - height) / 2, width, height)
+            painter.setOpacity(1.0 if enabled else 0.48)
+            painter.drawImage(preview, image, source)
+            painter.restore()
+        self._checkbox(painter, rect.left() + 8, rect.top() + 8, checked, enabled)
+        painter.setPen(QColor(INK if enabled else MUTED))
+        label = QRectF(rect.left() + 8, preview.bottom() + 1, rect.width() - 16, 24)
+        name = path.name if enabled else f"{path.name} · Queued"
+        name = painter.fontMetrics().elidedText(name, Qt.TextElideMode.ElideMiddle, max(0, int(label.width())))
+        painter.drawText(label, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, name)
+
+
 class OrderedSources(QListWidget):
-    def __init__(self, selection):
+    paths_changed = Signal()
+
+    def __init__(self, selection, *, gallery=False):
         super().__init__()
+        self.setObjectName("mediaList")
         self.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
-        self.setAlternatingRowColors(True)
+        self.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.setUniformItemSizes(True)
+        self.setItemDelegate(MediaDelegate(gallery, self))
+        self.gallery = gallery
+        if gallery:
+            self.setViewMode(QListView.ViewMode.IconMode)
+            self.setMovement(QListView.Movement.Static)
+            self.setResizeMode(QListView.ResizeMode.Adjust)
+            self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+            self.setGridSize(QSize(180, 126))
         self.paths = selection
         self.itemChanged.connect(self._changed)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.gallery:
+            width = max(1, self.viewport().width() - 4)
+            columns = max(1, min(3, width // 142))
+            tile_width = max(1, width // columns)
+            self.setGridSize(QSize(tile_width, min(171, max(95, round(tile_width * 0.49) + 30))))
 
     def set_sources(self, rows, occupied, missing=()):
         self.blockSignals(True)
@@ -40,22 +158,55 @@ class OrderedSources(QListWidget):
             text += f"  ·  {time_label(duration)}"
         item = QListWidgetItem(text)
         item.setToolTip(str(path))
-        item.setData(Qt.ItemDataRole.UserRole, path)
+        item.setData(PATH_ROLE, path)
+        item.setData(DURATION_ROLE, duration)
         item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
         if path in occupied:
             item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEnabled)
         item.setCheckState(Qt.CheckState.Checked if path in self.paths else Qt.CheckState.Unchecked)
         if image is not None and not image.isNull():
-            item.setIcon(QIcon(QPixmap.fromImage(image)))
+            item.setData(PHOTO_ROLE, image)
         self.addItem(item)
 
     def _changed(self, item):
-        path = item.data(Qt.ItemDataRole.UserRole)
+        path = item.data(PATH_ROLE)
         if item.checkState() == Qt.CheckState.Checked:
             if path not in self.paths:
                 self.paths.append(path)
         elif path in self.paths:
             self.paths.remove(path)
+        self.paths_changed.emit()
+
+
+class ThumbnailCache:
+    """Reuse a bounded number of scaled images across background scans."""
+
+    def __init__(self):
+        self._entries = OrderedDict()
+        self._lock = Lock()
+
+    def read(self, path):
+        info = path.stat()
+        stamp = (info.st_mtime_ns, info.st_size)
+        with self._lock:
+            cached = self._entries.get(path)
+            if cached and cached[0] == stamp:
+                self._entries.move_to_end(path)
+                return cached[1]
+        reader = QImageReader(str(path))
+        reader.setAutoTransform(True)
+        size = reader.size()
+        if size.isValid():
+            reader.setScaledSize(size.scaled(240, 144, Qt.AspectRatioMode.KeepAspectRatio))
+        image = reader.read()
+        if image.isNull():
+            raise ValueError(reader.errorString())
+        with self._lock:
+            self._entries[path] = (stamp, image)
+            self._entries.move_to_end(path)
+            if len(self._entries) > 128:
+                self._entries.popitem(last=False)
+        return image
 
 
 class ScanSignals(QObject):
@@ -63,12 +214,13 @@ class ScanSignals(QObject):
 
 
 class ScanSources(QRunnable):
-    def __init__(self, token, kind, directories, ffmpeg_dir):
+    def __init__(self, token, kind, directories, ffmpeg_dir, thumbnails=None):
         super().__init__()
         self.token = token
         self.kind = kind
         self.directories = directories
         self.ffmpeg_dir = ffmpeg_dir
+        self.thumbnails = thumbnails if thumbnails is not None else ThumbnailCache()
         self.signals = ScanSignals()
         self.cancelled = Event()
 
@@ -103,16 +255,8 @@ class ScanSources(QRunnable):
         rows.sort(key=lambda row: (row[0].name.casefold(), str(row[0].parent).casefold()))
         self.signals.finished.emit(self.token, self.kind, rows, warnings)
 
-    @staticmethod
-    def _read_media(path, tool):
+    def _read_media(self, path, tool):
         if tool is not None:
             data = probe(path, "format=duration", tool=tool)
             return path, float(data["format"]["duration"]), None
-        reader = QImageReader(str(path))
-        reader.setAutoTransform(True)
-        size = reader.size().scaled(120, 72, Qt.AspectRatioMode.KeepAspectRatio)
-        reader.setScaledSize(size)
-        image: QImage = reader.read()
-        if image.isNull():
-            raise ValueError(reader.errorString())
-        return path, None, image
+        return path, None, self.thumbnails.read(path)

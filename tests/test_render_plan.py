@@ -29,6 +29,11 @@ class TestRenderPlan(unittest.TestCase):
         self.assertIn("x='iw/2-(iw/zoom/2)'", vertical)
         self.assertIn("y='(ih-ih/zoom)*(0.5+0.42*sin(2*PI*on/900))'", vertical)
 
+    def test_looping_diagonal_pan_moves_both_axes_in_phase(self):
+        diagonal = background_filter("pan_diagonal_loop", 900, ())
+        self.assertIn("x='(iw-iw/zoom)*(0.5+0.42*sin(2*PI*on/900))'", diagonal)
+        self.assertIn("y='(ih-ih/zoom)*(0.5+0.42*sin(2*PI*on/900))'", diagonal)
+
     def test_publish_move_and_quotes(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

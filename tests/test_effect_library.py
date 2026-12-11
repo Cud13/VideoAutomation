@@ -25,14 +25,18 @@ class TestEffectLibrary(unittest.TestCase):
     def test_validate_bundled_and_keep_random_choices(self):
         library, warnings = load_library(self.tools)
         self.assertEqual(warnings, [])
-        self.assertEqual(len(library.entries("overlay")), 16)
-        self.assertEqual(len(library.entries("sticker")), 5)
+        self.assertEqual(len(library.entries("overlay")), 20)
+        stickers = {item.id: item.layer for item in library.entries("sticker")}
+        self.assertEqual(len(stickers), 6)
         ids = {item.id for item in library.entries("overlay")}
-        self.assertNotIn("rising_embers", ids)
+        self.assertTrue({"rising_embers", "butterfly_flight", "rain_on_glass", "water_reflections",
+                         "cloud_lightning", "frost_bloom"}.isdisjoint(ids))
+        self.assertIn("aurora_curtains", ids)
         self.assertTrue({"autumn_leaves", "floating_bubbles",
                          "meteor_trails", "sunbeams", "warm_light_leaks", "gold_dust", "fireflies",
                          "low_mist", "falling_petals"} <= ids)
-        for name in ("golden_hour_mix", "firefly_mist_mix", "petals_warm_glow_mix"):
+        for name in ("rain", "thunderstorm", "prism_sweep", "fireworks",
+                     "golden_hour_mix", "firefly_mist_mix", "petals_warm_glow_mix"):
             job = VideoJob((Path("test.m4a"),), (Path("test.jpg"),),
                            overlay=name, sticker=NONE, motion="static")
             _, layers, _ = library.select(job, seed=8)
@@ -40,14 +44,23 @@ class TestEffectLibrary(unittest.TestCase):
             self.assertEqual((layers[0].path.name, layers[0].frames), (name + ".mp4", 180))
         self.assertTrue(all(item.layer.contrast > 0 for item in library.entries("overlay")))
         self.assertTrue(all(item.layer.color_strength > 0 for item in library.entries("overlay")))
-        self.assertTrue(all(item.layer.contrast == item.layer.color_strength == 0
-                            for item in library.entries("sticker")))
+        ivory = stickers["visualizer_thick_ivory"]
+        self.assertEqual((ivory.path.name, ivory.frames), ("visualizer_thick_ivory.mp4", 180))
+        self.assertEqual((ivory.contrast, ivory.color_strength), (0.30, 0.41))
+        self.assertTrue(all(layer.contrast > 0 for layer in stickers.values()))
         self.assertEqual({item.id for item in library.entries("motion")},
-                         {"static", "zoom_loop", "pan_horizontal_loop", "pan_vertical_loop"})
+                         {"static", "zoom_loop", "pan_horizontal_loop", "pan_vertical_loop", "pan_diagonal_loop"})
         job = VideoJob((Path("test.m4a"),), (Path("test.jpg"),))
         motion, layers, _ = library.select(job, seed=8)
         self.assertEqual((motion, layers), library.select(job, seed=8)[:2])
-        self.assertEqual(len(layers), 2)
+        overlay_layers = {item.layer for item in library.entries("overlay")}
+        sticker_layers = set(stickers.values())
+        for seed in range(512):
+            with self.subTest(seed=seed):
+                _, random_layers, _ = library.select(job, seed=seed)
+                self.assertEqual(len(random_layers), 2)
+                self.assertIn(random_layers[0], overlay_layers)
+                self.assertIn(random_layers[1], sticker_layers)
         self.assertEqual([layer.frames for layer in layers], [180, 180])
         args = clip_command(self.tools, Path("test.jpg"), "zoom_loop", layers, 12, 900, 192, [], Path("test.mkv"))
         graph = args[args.index("-filter_complex") + 1]
@@ -78,6 +91,24 @@ class TestEffectLibrary(unittest.TestCase):
             self.assertGreater(difference.getextrema()[1], 18)
             self.assertGreater(ImageChops.difference(shadow, after).convert("L").getextrema()[1], 8)
             self.assertGreater(difference.histogram()[0], 0.9 * after.width * after.height)
+
+    def test_all_waveforms_remain_visible_on_white(self):
+        library, warnings = load_library(self.tools)
+        self.assertEqual(warnings, [])
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            image = folder / "white.png"
+            Image.new("RGB", (1920, 1080), "white").save(image)
+            for item in library.entries("sticker"):
+                with self.subTest(sticker=item.id):
+                    output = folder / (item.id + ".png")
+                    command = clip_command(self.tools, image, "static", [item.layer], 1, 900, 53,
+                                           ["-c:v", "png"], output)
+                    result = run_hidden(command, capture_output=True, timeout=25)
+                    self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
+                    with Image.open(output) as frame:
+                        pixels = frame.convert("L").histogram()
+                    self.assertGreater(sum(pixels[:235]), 1000)
 
     def test_ignore_invalid_manifest_entries(self):
         with TemporaryDirectory() as directory:

@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from PIL import Image
 from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from video_automation.ffmpeg_service import find_tools, run_hidden
@@ -74,7 +75,12 @@ class TestBatchUI(unittest.TestCase):
                     ):
                         for panel, index in audio_choices:
                             window.sources[panel].item(index).setCheckState(Qt.CheckState.Checked)
-                        window.sources["images"].item(image_index).setCheckState(Qt.CheckState.Checked)
+                        gallery = window.sources["images"]
+                        image_item = gallery.item(image_index)
+                        QTest.mouseClick(gallery.viewport(), Qt.MouseButton.LeftButton,
+                                         pos=gallery.visualItemRect(image_item).center())
+                        self.assertEqual(image_item.checkState(), Qt.CheckState.Checked)
+                        self.assertIn(image_item.data(Qt.ItemDataRole.UserRole).name, window.draft_images.text())
                         for kind, value in (("overlay", "orange_bokeh"), ("sticker", "visualizer_waveform"),
                                             ("motion", "zoom_loop")):
                             field = window.choices[kind]
@@ -90,6 +96,7 @@ class TestBatchUI(unittest.TestCase):
                     self.assertTrue((audio / "B.m4a").is_file())
                     self.assertTrue((images / "A.png").is_file())
                     self.assertTrue((output / "D.mp4").is_file())
+                    self.assertNotEqual(window.table.item(1, 3).text(), "—")
                     self.assertEqual((used_audio / "D.m4a").read_bytes(), expected_audio[0])
                     self.assertEqual((used_audio / "D_1.m4a").read_bytes(), expected_audio[1])
                     self.assertTrue((used_images / "B.png").is_file())
@@ -176,6 +183,9 @@ class TestBatchUI(unittest.TestCase):
                 self.assertEqual(filenames("audio_secondary"), [long_track.name, short_track.name])
                 window.sources["audio_secondary"].item(1).setCheckState(Qt.CheckState.Checked)
                 window.sources["audio"].item(0).setCheckState(Qt.CheckState.Checked)
+                self.assertEqual(window.draft_audio_title.text(), "Audio · 2 files")
+                self.assertIn("Audio Source 2", window.draft_audio.item(0).text())
+                self.assertIn("Audio Source 1", window.draft_audio.item(1).text())
                 sort("audio", "shortest")
                 self.assertEqual(filenames("audio"), [short_track.name, long_track.name])
                 self.assertEqual(filenames("audio_secondary"), [long_track.name, short_track.name])

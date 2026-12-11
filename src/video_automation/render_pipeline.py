@@ -130,9 +130,9 @@ def background_filter(motion, loop, layers):
         else:
             zoom = str(PAN_ZOOM)
             position = f"0.5+0.42*sin({angle})"
-            if motion == "pan_horizontal_loop":
+            if motion in ("pan_horizontal_loop", "pan_diagonal_loop"):
                 x = f"(iw-iw/zoom)*({position})"
-            else:
+            if motion in ("pan_vertical_loop", "pan_diagonal_loop"):
                 y = f"(ih-ih/zoom)*({position})"
         filters.append(f"zoompan=z='{zoom}':x='{x}':y='{y}'"
                        f":d=1:s={WIDTH}x{HEIGHT}:fps={FPS}")
