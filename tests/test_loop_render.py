@@ -2,6 +2,7 @@ from fractions import Fraction
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import Mock
 
 from PIL import Image
 
@@ -10,7 +11,7 @@ from video_automation.ffmpeg_service import find_tools, run_hidden
 from video_automation.file_ops import write_concat
 from video_automation.jobs import VideoJob
 from video_automation.processes import Cancelled, RenderProcess
-from video_automation.render_pipeline import render_job
+from video_automation.render_pipeline import render_job, verify
 
 
 class TestAudioGroup(unittest.TestCase):
@@ -19,6 +20,20 @@ class TestAudioGroup(unittest.TestCase):
         second = AudioInfo(Path("second.m4a"), "aac", "LC", 48000, 2, "stereo", "1/48000", Fraction(1))
         with self.assertRaisesRegex(ValueError, r"second.m4a.*48000"):
             validate_group([first, second])
+
+
+class TestOutputVerification(unittest.TestCase):
+    def test_rejects_wrong_pixel_format_and_packet_count(self):
+        runner = Mock()
+        runner.probe.return_value = {
+            "streams": [{
+                "codec_type": "video", "codec_name": "h264", "profile": "High",
+                "width": 1920, "height": 1080, "r_frame_rate": "30/1",
+                "pix_fmt": "yuv444p", "nb_read_packets": "29",
+            }],
+        }
+        with self.assertRaisesRegex(ValueError, r"nb_read_packets='29'.*pix_fmt='yuv444p'"):
+            verify(runner, Mock(), Path("output.mp4"), Fraction(1), "aac", 30, Path("render.log"))
 
 
 class TestLoopRender(unittest.TestCase):
@@ -67,6 +82,18 @@ class TestLoopRender(unittest.TestCase):
         actual = self.ffmpeg("-i", result.output, *md5)
         self.assertEqual(actual, original)
         self.assertFalse(list(self.output.rglob("*.part")))
+
+    def test_jpeg_and_png_publish_and_copy_audio(self):
+        jpeg = self.root / "cover.jpg"
+        with Image.open(self.job.images[0]) as image:
+            image.save(jpeg)
+        source = self.job.audio[0]
+        job = VideoJob((source,), (jpeg, self.job.images[1]))
+        result = render_job(job, self.output, self.tools, RenderProcess(), self.log)
+        self.assertEqual(result.frames, 64)
+        self.assertTrue(result.output.is_file())
+        md5 = ("-map", "0:a:0", "-c:a", "copy", "-f", "md5", "-")
+        self.assertEqual(self.ffmpeg("-i", result.output, *md5), self.ffmpeg("-i", source, *md5))
 
     def test_cancel_during_render_cleans_work(self):
         runner = RenderProcess()

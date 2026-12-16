@@ -159,14 +159,27 @@ def verify(runner, tools, path, expected, audio_codec, frames, log):
         "stream=codec_type,codec_name,profile,width,height,r_frame_rate,pix_fmt,"
         "duration,nb_read_packets:format=duration", log, count=True,
     )
-    fields = ["codec_name", "profile", "width", "height", "r_frame_rate", "pix_fmt", "nb_read_packets"]
     streams = data.get("streams", [])
     video = next((stream for stream in streams if stream.get("codec_type") == "video"), {})
     audio = next((stream for stream in streams if stream.get("codec_type") == "audio"), {})
-    required = ("h264", "High", WIDTH, HEIGHT, f"{FPS}/1", "yuv420p", str(frames))
-    actual = tuple(video.get(key) for key in fields)
-    if actual != required:
-        raise ValueError(f"Output video properties failed validation: {dict(zip(fields, actual))}")
+    required = {
+        "codec_name": "h264",
+        "profile": "High",
+        "width": WIDTH,
+        "height": HEIGHT,
+        "r_frame_rate": f"{FPS}/1",
+        "nb_read_packets": str(frames),
+    }
+    mismatches = [
+        f"{name}={video.get(name)!r} (expected {value!r})"
+        for name, value in required.items() if video.get(name) != value
+    ]
+    # FFprobe can report full-range 8-bit YUV 4:2:0 under the legacy yuvj420p name.
+    pixel_format = video.get("pix_fmt")
+    if pixel_format not in ("yuv420p", "yuvj420p"):
+        mismatches.append(f"pix_fmt={pixel_format!r} (expected 'yuv420p' or 'yuvj420p')")
+    if mismatches:
+        raise ValueError("Output video properties failed validation: " + ", ".join(mismatches))
     if audio.get("codec_name") != audio_codec:
         raise ValueError(f"Output audio codec does not match the source: {audio.get('codec_name')}")
     duration = Fraction(data["format"]["duration"])
