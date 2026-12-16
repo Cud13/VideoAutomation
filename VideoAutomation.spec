@@ -10,6 +10,8 @@ datas = [
     (str(root / "assets" / "overlays"), "assets/overlays"),
     (str(root / "assets" / "stickers"), "assets/stickers"),
 ]
+if os.environ.get("VIDEOAUTOMATION_LANG") == "vi":
+    datas.append((str(root / "config" / "vi.json"), "config"))
 bin_dir = os.environ.get("FFMPEG_BIN_DIR")
 ffmpeg_dir = Path(bin_dir) if bin_dir else root / "ffmpeg"
 tools = [ffmpeg_dir / executable for executable in ("ffmpeg.exe", "ffprobe.exe")]

@@ -8,6 +8,7 @@ from uuid import uuid4
 from PySide6.QtCore import QThread, Signal
 
 from .ffmpeg_service import find_tools
+from .language import tr
 from .file_ops import move_used
 from .processes import Cancelled, RenderProcess
 from .render_pipeline import encoder_args, render_job
@@ -91,11 +92,11 @@ class RenderWorker(QThread):
 
         def progress(value, stage):
             elapsed = time.perf_counter() - start
-            eta = f" · about {max(0, round(elapsed * (100 / value - 1)))} s remaining" if 3 < value < 99 else ""
-            self.progress_changed.emit(index, round(value), stage + eta)
+            eta = f" · {tr('about')} {max(0, round(elapsed * (100 / value - 1)))} {tr('s remaining')}" if 3 < value < 99 else ""
+            self.progress_changed.emit(index, round(value), tr(stage) + eta)
 
         try:
-            self.progress_changed.emit(index, 0, "Checking inputs")
+            self.progress_changed.emit(index, 0, tr("Checking inputs"))
             with log.open("w", encoding="utf-8") as journal:
                 print(f"Video: {job.name}", file=journal)
                 motion, layers, label = self.library.select(job)

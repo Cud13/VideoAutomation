@@ -12,6 +12,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from video_automation.ffmpeg_service import find_tools, run_hidden
+from video_automation.language import VI
 from video_automation.main import MainWindow
 from video_automation.settings import Settings
 
@@ -65,10 +66,10 @@ class TestBatchUI(unittest.TestCase):
                     rendered_tracks = (audio_secondary / "D.m4a", audio / "D.m4a")
                     expected_audio = tuple(path.read_bytes() for path in rendered_tracks)
                     self.assertEqual(window.sources["audio_secondary"].count(), 1)
-                    self.assertEqual(window.refresh_button.text(), "Refresh Sources")
-                    self.assertEqual(window.choices["sticker"].itemText(0), "Random")
+                    self.assertEqual(window.refresh_button.text(), "Làm mới nguồn" if VI else "Refresh Sources")
+                    self.assertEqual(window.choices["sticker"].itemText(0), "Ngẫu nhiên" if VI else "Random")
                     thick = window.choices["sticker"].findData("visualizer_thick_white")
-                    self.assertEqual(window.choices["sticker"].itemText(thick), "Thick White Waveform")
+                    self.assertEqual(window.choices["sticker"].itemText(thick), "Trắng dày" if VI else "Thick White Waveform")
                     for audio_choices, image_index in (
                         ((("audio", 0), ("audio", 1)), 0),
                         ((("audio_secondary", 0), ("audio", 2)), 1),
@@ -90,8 +91,8 @@ class TestBatchUI(unittest.TestCase):
                     self.assertEqual(window.jobs[1].audio, rendered_tracks)
                     window.start.click()
                     self.wait_for(lambda: window.worker is None)
-                    self.assertEqual(window.table.item(0, 6).text(), "Failed")
-                    self.assertEqual(window.table.item(1, 6).text(), "Completed", window.log.toPlainText())
+                    self.assertEqual(window.table.item(0, 6).text(), "Lỗi" if VI else "Failed")
+                    self.assertEqual(window.table.item(1, 6).text(), "Hoàn tất" if VI else "Completed", window.log.toPlainText())
                     self.assertTrue((audio / "A.m4a").is_file())
                     self.assertTrue((audio / "B.m4a").is_file())
                     self.assertTrue((images / "A.png").is_file())
@@ -143,7 +144,7 @@ class TestBatchUI(unittest.TestCase):
                 self.assertEqual([row[0].name for row in window.rows["audio_secondary"]], ["new-two.m4a"])
                 self.assertEqual(window.selection["audio"], [keep])
                 self.assertEqual(window.sources["audio"].item(0).checkState(), Qt.CheckState.Checked)
-                self.assertIn("Audio 1: 2 · Audio 2: 1", window.status.text())
+                self.assertIn("Âm thanh 1: 2 · Âm thanh 2: 1" if VI else "Audio 1: 2 · Audio 2: 1", window.status.text())
             finally:
                 window.scan_pool.waitForDone()
                 window.close()
@@ -183,9 +184,9 @@ class TestBatchUI(unittest.TestCase):
                 self.assertEqual(filenames("audio_secondary"), [long_track.name, short_track.name])
                 window.sources["audio_secondary"].item(1).setCheckState(Qt.CheckState.Checked)
                 window.sources["audio"].item(0).setCheckState(Qt.CheckState.Checked)
-                self.assertEqual(window.draft_audio_title.text(), "Audio · 2 files")
-                self.assertIn("Audio Source 2", window.draft_audio.item(0).text())
-                self.assertIn("Audio Source 1", window.draft_audio.item(1).text())
+                self.assertEqual(window.draft_audio_title.text(), "Âm thanh · 2 tệp" if VI else "Audio · 2 files")
+                self.assertIn("Nguồn âm thanh 2" if VI else "Audio Source 2", window.draft_audio.item(0).text())
+                self.assertIn("Nguồn âm thanh 1" if VI else "Audio Source 1", window.draft_audio.item(1).text())
                 sort("audio", "shortest")
                 self.assertEqual(filenames("audio"), [short_track.name, long_track.name])
                 self.assertEqual(filenames("audio_secondary"), [long_track.name, short_track.name])

@@ -9,6 +9,7 @@ from PySide6.QtGui import QColor, QImageReader, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QAbstractItemView, QListView, QListWidget, QListWidgetItem, QStyle, QStyledItemDelegate
 
 from .ffmpeg_service import find_tools, probe
+from .language import tr
 from .jobs import AUDIO_EXTENSIONS, IMAGE_EXTENSIONS
 from .ui_style import ACCENT, ACCENT_SOFT, INK, LINE, MUTED, SELECTED_LINE, SOFT, SURFACE
 
@@ -87,7 +88,7 @@ class MediaDelegate(QStyledItemDelegate):
         label = rect.adjusted(29, 0, -81, 0)
         name = painter.fontMetrics().elidedText(path.name, Qt.TextElideMode.ElideMiddle, max(0, int(label.width())))
         painter.drawText(label, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, name)
-        status = "Queued" if not enabled else time_label(duration) if duration is not None else "—"
+        status = tr("Queued") if not enabled else time_label(duration) if duration is not None else "—"
         painter.setPen(QColor(MUTED))
         painter.drawText(rect.adjusted(0, 0, -8, 0), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, status)
 
@@ -108,7 +109,7 @@ class MediaDelegate(QStyledItemDelegate):
         self._checkbox(painter, rect.left() + 8, rect.top() + 8, checked, enabled)
         painter.setPen(QColor(INK if enabled else MUTED))
         label = QRectF(rect.left() + 8, preview.bottom() + 1, rect.width() - 16, 24)
-        name = path.name if enabled else f"{path.name} · Queued"
+        name = path.name if enabled else f"{path.name} · {tr('Queued')}"
         name = painter.fontMetrics().elidedText(name, Qt.TextElideMode.ElideMiddle, max(0, int(label.width())))
         painter.drawText(label, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, name)
 
