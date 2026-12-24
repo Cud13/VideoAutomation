@@ -1,5 +1,5 @@
 """Load settings with safe defaults and save edits atomically."""
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, field, fields
 import json
 import os
 from pathlib import Path
@@ -7,7 +7,7 @@ from tempfile import NamedTemporaryFile
 
 
 def settings_path() -> Path:
-    return Path(os.environ.get("APPDATA", Path.home() / ".config")) / "VideoAutomation" / "settings.json"
+    return Path(os.environ.get("APPDATA", Path.home() / ".config")) / "VideoAutomation-GitHub" / "settings.json"
 
 
 @dataclass
@@ -19,9 +19,15 @@ class Settings:
     used_images: str = ""
     ffmpeg_dir: str = ""
     encoder: str = "libx264"
+    resolution: int = 1080
     crf: int = 18
     bitrate: str = ""
     audio_secondary: str = ""
+    queue: list = field(default_factory=list)
+    dark_mode: bool = False
+    column_sizes: list = field(default_factory=list)
+    section_sizes: list = field(default_factory=list)
+    images_sort: str = "name"
     audio_sort: str = "name"
     audio_secondary_sort: str = "name"
 

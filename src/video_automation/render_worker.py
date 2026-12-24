@@ -1,4 +1,5 @@
-"""Sequential render queue that reports progress to Qt."""
+"""Two-video render queue that reports progress to Qt."""
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -71,19 +72,38 @@ class RenderWorker(QThread):
             used_images = Path(self.settings.used_images)
             logs = prepare_folders(output, used_audio, used_images, self.jobs)
             batch = time.strftime("%Y%m%d-%H%M%S") + "-" + uuid4().hex[:8]
-            for position, (index, job) in enumerate(self.jobs, 1):
-                if self.runner.event.is_set():
-                    break
-                log = logs / f"{batch}-{position:03}.log"
-                report = self.run_job(index, job, output, used_audio, used_images, log, tools)
-                reports.append(report)
-                self.job_finished.emit(report)
+            self.video_workers = min(2, max(1, len(self.jobs)))
+
+            def execute(position, index, job):
+                if not self.runner.event.is_set():
+                    log = logs / f"{batch}-{position:03}.log"
+                    return self.run_job(index, job, output, used_audio, used_images, log, tools)
+
+            with ThreadPoolExecutor(max_workers=self.video_workers) as pool:
+                futures = [pool.submit(execute, pos, i, job)
+                           for pos, (i, job) in enumerate(self.jobs, 1)]
+                for future in as_completed(futures):
+                    report = future.result()
+                    if report is not None:
+                        reports.append(report)
+                        self.job_finished.emit(report)
+            # An opener may be a secondary track in another video.
+            jobs = dict(self.jobs)
+            completed = {r.index for r in reports if r.status == "Completed"}
+            pending = {path for i, job in self.jobs
+                       if i not in completed
+                       for path in job.audio}
+            pending.update(getattr(self, "reserved_audio", ()))
+            for report in reports:
+                job = jobs[report.index]
+                if job.automatic and report.status == "Completed" and job.audio[0] not in pending:
+                    move_used(job.audio[0], used_audio)
         except Cancelled:
-            self.batch_finished.emit(reports, "")
+            pass
         except Exception as error:
             self.batch_finished.emit(reports, str(error))
-        else:
-            self.batch_finished.emit(reports, "")
+            return
+        self.batch_finished.emit(reports, "")
 
     def run_job(self, index, job, output, used_audio, used_images, log, tools):
         start = time.perf_counter()
@@ -104,7 +124,7 @@ class RenderWorker(QThread):
             result = render_job(
                 job, output, tools, self.runner, log, layers=layers, motion=motion,
                 encoder=self.settings.encoder, crf=self.settings.crf, bitrate=self.settings.bitrate,
-                progress=progress,
+                progress=progress, resolution=self.settings.resolution, video_workers=self.video_workers,
             )
         except Cancelled:
             return JobReport(index, job.name, "Canceled", time.perf_counter() - start, log, effects=label)
@@ -116,7 +136,7 @@ class RenderWorker(QThread):
 
         # A published output is valid. Finish this job's bookkeeping if the rest of the batch stops.
         warnings.extend(result.warnings)
-        for files, destination in ((job.audio, used_audio), (job.images, used_images)):
+        for files, destination in ((() if job.automatic else job.audio, used_audio), (job.images, used_images)):
             for path in files:
                 try:
                     move_used(path, destination)

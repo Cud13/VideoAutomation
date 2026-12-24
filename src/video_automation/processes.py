@@ -16,7 +16,7 @@ class RenderProcess:
     def __init__(self):
         self.event = Event()
         self.lock = Lock()
-        self.process = None
+        self.processes = set()
 
     def check(self):
         if self.event.is_set():
@@ -25,8 +25,8 @@ class RenderProcess:
     def cancel(self):
         with self.lock:
             self.event.set()
-            process = self.process
-        if process is not None and process.poll() is None:
+            processes = tuple(self.processes)
+        for process in processes:
             Thread(target=self._terminate, args=(process,), daemon=True).start()
 
     @staticmethod
@@ -59,7 +59,7 @@ class RenderProcess:
                     command, stdout=subprocess.PIPE, stderr=errors, stdin=subprocess.DEVNULL,
                     creationflags=CREATE_NO_WINDOW, encoding="utf-8", errors="replace",
                 )
-                self.process = process
+                self.processes.add(process)
             try:
                 if progress is None:
                     stdout, _ = process.communicate(timeout=timeout)
@@ -80,7 +80,7 @@ class RenderProcess:
                 raise
             finally:
                 with self.lock:
-                    self.process = None
+                    self.processes.discard(process)
         self.check()
         if process.returncode:
             with log.open("rb") as errors:

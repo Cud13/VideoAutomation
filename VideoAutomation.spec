@@ -2,10 +2,25 @@
 import os
 from pathlib import Path
 import warnings
+import json
+import time
+import subprocess
+
+tag = os.environ.get("VIDEOAUTOMATION_TAG")
+if not tag:
+    try:
+        tag = "windows-" + subprocess.check_output(
+            ["git", "rev-parse", "--short=7", "HEAD"], cwd=SPECPATH, text=True).strip()
+    except (OSError, subprocess.CalledProcessError):
+        tag = "local"
+metadata = Path(workpath) / "build.json"
+metadata.parent.mkdir(parents=True, exist_ok=True)
+metadata.write_text(json.dumps({"tag": tag, "built": time.time()}), encoding="utf8")
 
 root = Path(SPECPATH).resolve()
 source = root / "src"
 datas = [
+    (str(metadata), "config"),
     (str(root / "config" / "effects.json"), "config"),
     (str(root / "assets" / "overlays"), "assets/overlays"),
     (str(root / "assets" / "stickers"), "assets/stickers"),

@@ -1,5 +1,8 @@
 """Render a short cycle per image, then mux the full video without re-encoding."""
 import argparse
+import os
+from concurrent.futures import ThreadPoolExecutor
+from threading import Lock
 from dataclasses import dataclass
 from fractions import Fraction
 from math import ceil
@@ -30,9 +33,12 @@ class Layer:
 
     color_strength: float = 0.0
 
-    def filters(self, index, start):
+    def filters(self, index, start, size=(WIDTH, HEIGHT)):
+        width, height = size
         offset = start % self.frames
         media = f"[{index}:v:0]trim=start_frame={offset},setpts=N/{FPS}/TB,"
+        if size != (WIDTH, HEIGHT):
+            media += f"scale={width}:{height}:flags=bilinear,"
         base = f"base{index - 1}"
         light = f"layer{index}"
         output = f"base{index}"
@@ -43,7 +49,7 @@ class Layer:
         if shadow_strength or color_strength:
             filters.extend([
                 f"{media}split[light{index}][matte_src{index}]",
-                f"[matte_src{index}]scale={WIDTH // 2}:{HEIGHT // 2}:flags=area,format=gray[matte{index}]",
+                f"[matte_src{index}]scale={width // 2}:{height // 2}:flags=area,format=gray[matte{index}]",
             ])
             media = f"[light{index}]"
         matte = f"matte{index}"
@@ -57,7 +63,7 @@ class Layer:
             # in the areas where the overlay contains light.
             filters.extend([
                 f"[{shadow}]lut=y='clip((val-12)*2,0,255)',dilation,boxblur=1:1,negate,"
-                f"scale={WIDTH}:{HEIGHT}:flags=bilinear,format=gbrp[shadow{index}]",
+                f"scale={width}:{height}:flags=bilinear,format=gbrp[shadow{index}]",
                 f"[{base}][shadow{index}]blend=all_mode=multiply:"
                 f"all_opacity={shadow_strength:.4f}:shortest=1[under{index}]",
             ])
@@ -71,7 +77,7 @@ class Layer:
                 f"{media}format=gbrp,split[{light}][tone_src{index}]",
                 f"[tone_src{index}]lutrgb={tone}[tone{index}]",
                 f"[{color}]lut=y='clip((val-12)*2.8,0,255)*{color_strength:.4f}',"
-                f"scale={WIDTH}:{HEIGHT}:flags=bilinear,format=gbrp[coverage{index}]",
+                f"scale={width}:{height}:flags=bilinear,format=gbrp[coverage{index}]",
                 f"[{base}][{light}]blend=all_mode={self.mode}:"
                 f"all_opacity={self.opacity}:shortest=1[screened{index}]",
                 f"[screened{index}][tone{index}][coverage{index}]maskedmerge[{output}]",
@@ -115,10 +121,11 @@ def encoder_args(encoder, crf, bitrate):
             "-r", str(FPS), "-g", str(GOP), "-keyint_min", str(GOP)]
 
 
-def background_filter(motion, loop, layers):
+def background_filter(motion, loop, layers, size=(WIDTH, HEIGHT)):
+    width, height = size
     fmt = "gbrp" if layers else "yuv420p"
     scale = 1 if motion == "static" else 2
-    w, h = WIDTH * scale, HEIGHT * scale
+    w, h = width * scale, height * scale
     filters = [f"scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos",
                f"crop={w}:{h}", "setsar=1"]
     if motion != "static":
@@ -135,25 +142,25 @@ def background_filter(motion, loop, layers):
             if motion in ("pan_vertical_loop", "pan_diagonal_loop"):
                 y = f"(ih-ih/zoom)*({position})"
         filters.append(f"zoompan=z='{zoom}':x='{x}':y='{y}'"
-                       f":d=1:s={WIDTH}x{HEIGHT}:fps={FPS}")
+                       f":d=1:s={width}x{height}:fps={FPS}")
     filters.extend((f"fps={FPS}", f"format={fmt}"))
     return ",".join(filters)
 
 
-def clip_command(tools, image, motion, layers, count, loop, start, encode, destination):
+def clip_command(tools, image, motion, layers, count, loop, start, encode, destination, size=(WIDTH, HEIGHT)):
     command = [tools.ffmpeg, "-hide_banner", "-loglevel", "warning", "-nostdin",
                "-progress", "pipe:1", "-nostats", "-loop", "1", "-framerate", str(FPS), "-i", image]
     for layer in layers:
         command.extend(("-stream_loop", "-1", "-i", layer.path))
-    graph = [f"[0:v]{background_filter(motion, loop, layers)}[base0]"]
+    graph = [f"[0:v]{background_filter(motion, loop, layers, size)}[base0]"]
     for index, layer in enumerate(layers, 1):
-        graph.extend(layer.filters(index, start))
+        graph.extend(layer.filters(index, start, size))
     graph.append(f"[base{len(layers)}]format=yuv420p[vout]")
     return [*command, "-filter_complex", ";".join(graph), "-map", "[vout]",
             "-an", "-frames:v", str(count), *encode, destination]
 
 
-def verify(runner, tools, path, expected, audio_codec, frames, log):
+def verify(runner, tools, path, expected, audio_codec, frames, log, size=(WIDTH, HEIGHT)):
     data = runner.probe(
         tools.ffprobe, path,
         "stream=codec_type,codec_name,profile,width,height,r_frame_rate,pix_fmt,"
@@ -165,8 +172,8 @@ def verify(runner, tools, path, expected, audio_codec, frames, log):
     required = {
         "codec_name": "h264",
         "profile": "High",
-        "width": WIDTH,
-        "height": HEIGHT,
+        "width": size[0],
+        "height": size[1],
         "r_frame_rate": f"{FPS}/1",
         "nb_read_packets": str(frames),
     }
@@ -195,7 +202,10 @@ def verify(runner, tools, path, expected, audio_codec, frames, log):
 
 def render_job(job: VideoJob, output: Path, tools, runner: RenderProcess, log: Path, *,
                motion="static", layers=(), encoder="libx264", crf=18, bitrate="",
-               progress=None, loop_frames=None) -> Result:
+               progress=None, loop_frames=None, resolution=1080, video_workers=1) -> Result:
+    if resolution not in (720, 1080):
+        raise ValueError("Unsupported output resolution")
+    output_size = (resolution * 16 // 9, resolution)
     job.validate()
     if motion not in MOTION_OPTIONS or len(layers) > MAX_LAYERS:
         raise ValueError("Invalid effect settings.")
@@ -254,7 +264,7 @@ def render_job(job: VideoJob, output: Path, tools, runner: RenderProcess, log: P
         report(3, "Rendering loop clips")
         start = time.perf_counter()
         encoded_total = sum((loop if segment.repeat else 0) + segment.tail for segment in segments)
-        encoded_done = 0
+        tasks = []
         clips = []
 
         for index, (image, segment) in enumerate(zip(job.images, segments), 1):
@@ -265,14 +275,50 @@ def render_job(job: VideoJob, output: Path, tools, runner: RenderProcess, log: P
                 work_items.append((work / f"tail_{index}.mkv", segment.tail, 1,
                                    segment.start + segment.repeat * loop))
             for path, frames, repeat, phase in work_items:
-                def clip_progress(key, value):
-                    if key == "frame":
-                        report(3 + 85 * (encoded_done + min(frames, value)) / encoded_total,
-                               f"Rendering image {index}/{len(job.images)}")
-                runner.run(clip_command(tools, image, motion, layers, frames, loop, phase, encode, path),
-                           log, f"Render {path.name}", clip_progress)
-                encoded_done += frames
+                tasks.append((index, image, path, frames, phase))
                 clips.extend([(path, frames / FPS)] * repeat)
+
+        # Keep concat order independent of completion order.
+        cores = os.cpu_count() or 1
+        budget = max(1, cores // video_workers)
+        workers = min(len(tasks), 4, max(1, budget // 2))
+        lock = Lock()
+        completed = 0
+
+        def render_clip(task):
+            nonlocal completed
+            index, image, path, frames, phase = task
+            previous = 0
+
+            def clip_progress(key, value):
+                nonlocal completed, previous
+                if key == "frame":
+                    with lock:
+                        current = max(previous, min(frames, value))
+                        completed += current - previous
+                        previous = current
+                        report(3 + 85 * completed / encoded_total,
+                               f"Rendering image {index}/{len(job.images)}")
+
+            command = clip_command(tools, image, motion, layers, frames, loop, phase,
+                                   encode, path, output_size)
+            if workers > 1 or video_workers > 1:
+                threads = str(max(1, min(6, budget // workers)))
+                command[1:1] = ["-filter_complex_threads", threads]
+                if encoder == "libx264":
+                    command[-1:-1] = ["-threads:v", threads]
+            journal = path.with_suffix(".log")
+            try:
+                runner.check()
+                runner.run(command, journal, f"Render {path.name}", clip_progress)
+            finally:
+                if journal.exists():
+                    with lock, log.open("ab") as target:
+                        target.write(journal.read_bytes())
+
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for _ in pool.map(render_clip, tasks):
+                runner.check()
         timings["Clip rendering"] = time.perf_counter() - start
 
         report(88, "Writing MP4")
@@ -291,7 +337,7 @@ def render_job(job: VideoJob, output: Path, tools, runner: RenderProcess, log: P
 
         report(98, "Verifying output")
         start = time.perf_counter()
-        verify(runner, tools, part, duration, infos[0].codec, total_frames, log)
+        verify(runner, tools, part, duration, infos[0].codec, total_frames, log, output_size)
         with runner.lock:
             runner.check()
             final = publish(part, output, job.name + ".mp4")
@@ -311,6 +357,7 @@ def main():
     parser.add_argument("--sticker", default="none", help="Waveform ID in the manifest")
     parser.add_argument("--seed", type=int)
     parser.add_argument("--encoder", choices=("libx264", "h264_nvenc"), default="libx264")
+    parser.add_argument("--resolution", type=int, choices=(720, 1080), default=1080)
     parser.add_argument("--crf", type=int, default=18)
     parser.add_argument("--bitrate")
     options = parser.parse_args()
@@ -330,7 +377,7 @@ def main():
                 journal.write("\n".join((*warnings, choices)) + "\n")
         result = render_job(
             job, options.output, tools, runner, log, motion=motion, layers=layers,
-            encoder=options.encoder, crf=options.crf, bitrate=options.bitrate,
+            resolution=options.resolution, encoder=options.encoder, crf=options.crf, bitrate=options.bitrate,
             progress=lambda value, stage: print(f"{value:5.1f}% {stage}"),
         )
         print(result.output)

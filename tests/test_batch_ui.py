@@ -35,6 +35,121 @@ class TestBatchUI(unittest.TestCase):
             time.sleep(0.01)
         self.assertTrue(condition(), "Qt did not finish the requested operation")
 
+    def test_resolution_saved_and_restored(self):
+        with TemporaryDirectory() as directory, patch.dict(os.environ, {"APPDATA": directory}):
+            window = MainWindow(Settings())
+            self.assertEqual(window.resolution.currentData(), 1080)
+            window.resolution.setCurrentIndex(window.resolution.findData(720))
+            window.close()
+            restored = MainWindow()
+            self.assertEqual(restored.resolution.currentData(), 720)
+            restored.close()
+
+    def test_space_only_previews_images(self):
+        from video_automation.widgets import OrderedSources
+        for gallery in (False, True):
+            selection, previews = [], []
+            view = OrderedSources(selection, gallery=gallery)
+            path = Path("photo.jpg" if gallery else "track.mp3")
+            view.set_sources([(path, None, None)], set())
+            view.setCurrentRow(0)
+            view.preview.connect(previews.append)
+            QTest.keyClick(view, Qt.Key.Key_Space)
+            self.assertEqual(previews, [path] if gallery else [])
+            self.assertEqual(selection, [])
+            view.close()
+
+    def test_resize_restore_and_reset(self):
+        from PySide6.QtCore import QPoint
+        with TemporaryDirectory() as directory, patch.dict(os.environ, {"APPDATA": directory}):
+            window = MainWindow(Settings())
+            window.resize(1300, 850)
+            window.show()
+            self.app.processEvents()
+            for splitter, delta in ((window.columns, QPoint(65, 0)), (window.sections, QPoint(0, 45))):
+                handle = splitter.handle(1)
+                self.assertEqual(splitter.handleWidth(), 1)
+                self.assertEqual(handle.cursor().shape(), Qt.SizeHorCursor if delta.x() else Qt.SizeVerCursor)
+                center = handle.rect().center()
+                before = splitter.sizes()[0]
+                QTest.mousePress(handle, Qt.LeftButton, pos=center)
+                QTest.mouseMove(handle, center + delta)
+                QTest.mouseRelease(handle, Qt.LeftButton, pos=center)
+                self.assertGreater(splitter.sizes()[0], before + 20)
+            expected = window.columns.sizes(), window.sections.sizes()
+            window.close()
+            restored = MainWindow()
+            restored.resize(1300, 850)
+            restored.show()
+            self.app.processEvents()
+            for splitter, sizes in zip((restored.columns, restored.sections), expected):
+                for actual, saved in zip(splitter.sizes(), sizes):
+                    self.assertLessEqual(abs(actual - saved), 2)
+            QTest.mouseDClick(restored.columns.handle(2), Qt.LeftButton)
+            self.assertLessEqual(max(restored.columns.sizes()) - min(restored.columns.sizes()), 2)
+            restored.reset_layout()
+            self.assertFalse(Settings.load().section_sizes)
+            restored.close()
+
+    def test_theme_and_folder_paths(self):
+        with TemporaryDirectory() as directory, patch.dict(os.environ, {"APPDATA": directory}):
+            window = MainWindow(Settings())
+            window.show()
+            self.assertFalse(window.dark_mode.isChecked())
+            light = window.styleSheet()
+            for key in window.sources:
+                field = window.folders[key]
+                self.assertTrue(field.isVisible())
+                field.setText(directory)
+                self.assertEqual(field.toolTip(), directory)
+            window.dark_mode.click()
+            self.assertNotEqual(light, window.styleSheet())
+            window.close()
+            restored = MainWindow()
+            self.assertTrue(restored.dark_mode.isChecked())
+            restored.dark_mode.click()
+            self.assertEqual(light, restored.styleSheet())
+            restored.close()
+            self.assertFalse(Settings.load().dark_mode)
+
+    def test_columns_scroll_and_restore_pending_job(self):
+        with TemporaryDirectory() as directory, patch.dict(os.environ, {"APPDATA": directory}):
+            window = MainWindow(Settings())
+            window.resize(1000, 680)
+            window.show()
+            self.wait_for(lambda: not window.scan_tasks)
+            for key in window.sources:
+                ext = ".png" if key == "images" else ".mp3"
+                rows = [(Path(directory) / f"{key}{i}{ext}", None if key == "images" else 20, None)
+                        for i in range(80)]
+                window.rows[key] = rows
+                window.media_rows[key] = {p: (d, im) for p, d, im in rows}
+            window.update_sources()
+            self.app.processEvents()
+            images = window.sources["images"]
+            images.verticalScrollBar().setValue(540)
+            images.item(10).setCheckState(Qt.Checked)
+            window.sources["audio"].item(0).setCheckState(Qt.Checked)
+            self.assertEqual(images.verticalScrollBar().value(), 540)
+            self.assertEqual(window.sources["audio"].verticalScrollBar().value(), 0)
+            window.video_name.setText("Bình minh")
+            window.add_job()
+            self.assertEqual(window.jobs[0].name, "Bình minh")
+            window.close()
+            restored = MainWindow()
+            self.assertEqual(restored.jobs, window.jobs)
+            restored.table.selectRow(0)
+            restored.remove_job()
+            self.assertFalse(Settings.load().queue)
+            restored.close()
+
+    def wait_for(self, condition):
+        deadline = time.monotonic() + 25
+        while not condition() and time.monotonic() < deadline:
+            self.app.processEvents()
+            time.sleep(0.01)
+        self.assertTrue(condition(), "Qt did not finish the requested operation")
+
     def test_batch_uses_two_audio_sources_and_preserves_invalid_inputs(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -111,6 +226,34 @@ class TestBatchUI(unittest.TestCase):
                     window.scan_pool.waitForDone()
                     window.close()
                     self.app.processEvents()
+
+    def test_refresh_images_only(self):
+        with TemporaryDirectory() as directory, patch("video_automation.main.Settings.save"):
+            root = Path(directory)
+            first = root / "first.png"
+            Image.new("RGB", (32, 18)).save(first)
+            window = MainWindow(Settings(images=directory))
+            try:
+                self.wait_for(lambda: not window.scan_tasks)
+                photos = window.sources["images"]
+                photos.item(0).setCheckState(Qt.Checked)
+                audio = window.sources["audio"]
+                audio.set_sources([(root/"test.mp3", 5, None)], set())
+                item = audio.item(0)
+                item.setCheckState(Qt.Checked)
+                tokens = window.scans.copy()
+                Image.new("RGB", (32, 18)).save(root/"second.png")
+                window.refresh_images_button.click()
+                self.wait_for(lambda: not window.scan_tasks)
+                self.assertEqual(photos.count(), 2)
+                self.assertEqual(window.selection["images"], [first])
+                self.assertIs(audio.item(0), item)
+                self.assertEqual(item.checkState(), Qt.Checked)
+                for key in ("audio", "audio_secondary"):
+                    self.assertEqual(tokens[key], window.scans[key])
+            finally:
+                window.scan_pool.waitForDone()
+                window.close()
 
     def test_refresh_button_updates_both_audio_panels_and_keeps_valid_checks(self):
         with TemporaryDirectory() as directory, patch("video_automation.main.Settings.save"):
